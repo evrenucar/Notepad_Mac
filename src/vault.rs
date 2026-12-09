@@ -85,6 +85,16 @@ pub fn delete_draft(id: &str) -> Result<(), String> {
     delete_draft_in(&vault_dir(), id)
 }
 
+pub fn load_draft(id: &str) -> Result<DraftEntry, String> {
+    if id.contains('/') || id.contains('\\') || id.contains("..") {
+        return Err("invalid draft id".to_owned());
+    }
+    let key = load_or_create_keychain_key()?;
+    let path = vault_dir().join(format!("{id}.{VAULT_EXT}"));
+    let blob = fs::read(&path).map_err(|e| format!("read draft failed: {e}"))?;
+    decrypt_payload(&key, &blob)
+}
+
 pub fn purge_all() -> Result<(), String> {
     purge_all_in(&vault_dir())
 }

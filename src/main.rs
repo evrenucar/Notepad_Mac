@@ -14,7 +14,7 @@ use crate::config::AppConfig;
 use crate::theme::Theme;
 
 fn main() -> eframe::Result<()> {
-    let (initial_file, screenshot_spec) = parse_args();
+    let (initial_file, restore_draft_id, screenshot_spec) = parse_args();
     let cfg = AppConfig::load();
 
     let initial_title = initial_file
@@ -42,20 +42,28 @@ fn main() -> eframe::Result<()> {
         options,
         Box::new(move |cc| {
             configure_fonts(&cc.egui_ctx);
-            Ok(Box::new(NotepadApp::new(initial_file, screenshot_spec)))
+            Ok(Box::new(NotepadApp::new(
+                initial_file,
+                restore_draft_id,
+                screenshot_spec,
+            )))
         }),
     )
 }
 
-fn parse_args() -> (Option<PathBuf>, Option<ScreenshotSpec>) {
+fn parse_args() -> (Option<PathBuf>, Option<String>, Option<ScreenshotSpec>) {
     let mut args = std::env::args().skip(1);
     let mut initial_file: Option<PathBuf> = None;
+    let mut restore_draft_id: Option<String> = None;
     let mut screenshot_path: Option<PathBuf> = None;
     let mut theme: Option<Theme> = None;
     let mut demo: Option<String> = None;
 
     while let Some(arg) = args.next() {
         match arg.as_str() {
+            "--restore-draft" => {
+                restore_draft_id = args.next();
+            }
             "--screenshot" => {
                 screenshot_path = args.next().map(PathBuf::from);
             }
@@ -80,7 +88,7 @@ fn parse_args() -> (Option<PathBuf>, Option<ScreenshotSpec>) {
         demo,
     });
 
-    (initial_file, spec)
+    (initial_file, restore_draft_id, spec)
 }
 
 fn configure_fonts(ctx: &egui::Context) {

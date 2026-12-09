@@ -1,4 +1,4 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -92,6 +92,7 @@ pub struct NotepadApp {
     vault_count: usize,
     vault_error: Option<String>,
 
+    settings_open: bool,
     pending_close: Option<PendingClose>,
     notice: Option<(String, Instant)>,
 
@@ -101,7 +102,11 @@ pub struct NotepadApp {
 }
 
 impl NotepadApp {
-    pub fn new(initial_file: Option<PathBuf>, screenshot_spec: Option<ScreenshotSpec>) -> Self {
+    pub fn new(
+        initial_file: Option<PathBuf>,
+        restore_draft_id: Option<String>,
+        screenshot_spec: Option<ScreenshotSpec>,
+    ) -> Self {
         let mut config = AppConfig::load();
         let mut notice = None;
         let mut tabs = Vec::new();
@@ -112,20 +117,38 @@ impl NotepadApp {
                 config.theme = t;
             }
             config.always_on_top = false;
+            config.tabs_enabled = false;
         }
 
-        let first_doc = match initial_file {
-            Some(path) => match Document::open(path.clone()) {
-                Ok(d) => d,
-                Err(err) => {
+        let first_doc = if let Some(draft_id) = restore_draft_id {
+            match vault::load_draft(&draft_id) {
+                Ok(entry) => {
+                    let _ = vault::delete_draft(&draft_id);
                     notice = Some((
-                        format!("Could not open {}: {err}", path.display()),
+                        "Draft restored from encrypted vault".to_owned(),
                         Instant::now(),
                     ));
+                    Document::from_restored(entry.text.clone(), entry.line_ending())
+                }
+                Err(err) => {
+                    notice = Some((format!("Could not restore draft: {err}"), Instant::now()));
                     Document::new()
                 }
-            },
-            None => Document::new(),
+            }
+        } else {
+            match initial_file {
+                Some(path) => match Document::open(path.clone()) {
+                    Ok(d) => d,
+                    Err(err) => {
+                        notice = Some((
+                            format!("Could not open {}: {err}", path.display()),
+                            Instant::now(),
+                        ));
+                        Document::new()
+                    }
+                },
+                None => Document::new(),
+            }
         };
 
         tabs.push(Tab::new(next_tab_id, first_doc));
@@ -150,6 +173,7 @@ impl NotepadApp {
             vault_drafts: Vec::new(),
             vault_count: vault::draft_count(),
             vault_error: None,
+            settings_open: false,
             pending_close: None,
             notice,
             screenshot_spec: screenshot_spec.clone(),
@@ -176,15 +200,15 @@ Notepad_Mac — Quick Notes\n\
 =========================\n\n\
 Just launch, type, and optionally save.\n\n\
 Highlights:\n\
-  • Multi-tab & multi-window editing (Cmd+T / Shift+Cmd+N)\n\
+  • Full separate windows by default (Cmd+N) + optional Tabbed Mode in Settings\n\
   • Instant Find & Replace (Cmd+F / Option+Cmd+F) + Go To Line (Cmd+L)\n\
-  • 5 refined themes with persistent preferences\n\
+  • 5 refined themes with persistent preferences (Cmd+,)\n\
   • Encrypted Draft Vault (ChaCha20-Poly1305 + macOS Keychain)\n\
   • Toggle Word Wrap (Option+Z), Zoom (Cmd+/Cmd-), Always on Top\n\n\
-Todo before shipping v1.0:\n\
-  [x] Verify Retina SF Mono typography\n\
-  [x] Package Notepad_Mac.app with modern icon\n\
-  [x] Install into /Applications for Spotlight launch\n"
+Todo before shipping:\n\
+  [x] Clean single-pane window by default\n\
+  [x] Optional Tabbed Mode toggle in Settings\n\
+  [x] Installed in /Applications for Spotlight launch\n"
             .to_owned();
         notes.sync_dirty();
         let mut tab1 = Tab::new(self.next_tab_id, notes);
@@ -193,23 +217,25 @@ Todo before shipping v1.0:\n\
         self.next_tab_id += 1;
         self.tabs.push(tab1);
 
-        let mut scratch = Document::new();
-        scratch.text = "Scratchpad ideas:\n- Draft API payload\n- Meeting notes at 14:30\n".to_owned();
-        scratch.sync_dirty();
-        self.tabs.push(Tab::new(self.next_tab_id, scratch));
-        self.next_tab_id += 1;
-
-        let mut todo = Document::new();
-        todo.path = Some(PathBuf::from("snippets.txt"));
-        todo.text = "curl -s https://api.github.com/zen\n".to_owned();
-        self.tabs.push(Tab::new(self.next_tab_id, todo));
-        self.next_tab_id += 1;
-
         self.active_tab = 0;
         self.vault_count = 2;
 
         match mode {
             "find" => {
+                self.config.tabs_enabled = true;
+                let mut scratch = Document::new();
+                scratch.text =
+                    "Scratchpad ideas:\n- Draft API payload\n- Meeting notes at 14:30\n".to_owned();
+                scratch.sync_dirty();
+                self.tabs.push(Tab::new(self.next_tab_id, scratch));
+                self.next_tab_id += 1;
+
+                let mut todo = Document::new();
+                todo.path = Some(PathBuf::from("snippets.txt"));
+                todo.text = "curl -s https://api.github.com/zen\n".to_owned();
+                self.tabs.push(Tab::new(self.next_tab_id, todo));
+                self.next_tab_id += 1;
+
                 self.find.open = true;
                 self.find.show_replace = true;
                 self.find.query = "Cmd".to_owned();
@@ -236,6 +262,9 @@ Todo before shipping v1.0:\n\
                         text: "Q4 sync agenda:\n1. Demo Notepad_Mac\n2. Review rollout milestones".to_owned(),
                     },
                 ];
+            }
+            "settings" => {
+                self.settings_open = true;
             }
             _ => {}
         }
@@ -304,20 +333,30 @@ Todo before shipping v1.0:\n\
             return;
         }
 
-        match Document::open(path) {
-            Ok(doc) => {
-                if self.current_tab().doc.is_blank_untitled() {
+        if self.current_tab().doc.is_blank_untitled() {
+            match Document::open(path) {
+                Ok(doc) => {
                     let id = self.current_tab().id;
                     self.tabs[self.active_tab] = Tab::new(id, doc);
                     self.needs_editor_focus = true;
-                } else {
-                    self.new_tab(doc);
+                    self.set_notice("Opened");
                 }
-                self.set_notice("Opened");
+                Err(err) => {
+                    self.set_notice(format!("Open failed: {err}"));
+                }
             }
-            Err(err) => {
-                self.set_notice(format!("Open failed: {err}"));
+        } else if self.config.tabs_enabled {
+            match Document::open(path) {
+                Ok(doc) => {
+                    self.new_tab(doc);
+                    self.set_notice("Opened");
+                }
+                Err(err) => {
+                    self.set_notice(format!("Open failed: {err}"));
+                }
             }
+        } else {
+            self.spawn_new_window(Some(&path));
         }
     }
 
@@ -327,12 +366,33 @@ Todo before shipping v1.0:\n\
         }
     }
 
-    fn spawn_new_window(&mut self) {
+    fn spawn_new_window(&mut self, file: Option<&Path>) {
         let result = std::env::current_exe().and_then(|exe| {
-            Command::new(exe).spawn().map(|_| ())
+            let mut cmd = Command::new(exe);
+            if let Some(path) = file {
+                cmd.arg(path);
+            }
+            cmd.spawn().map(|_| ())
         });
         if let Err(err) = result {
             self.set_notice(format!("New window failed: {err}"));
+        }
+    }
+
+    fn spawn_window_for_draft(&mut self, draft_id: &str) -> bool {
+        let result = std::env::current_exe().and_then(|exe| {
+            Command::new(exe)
+                .arg("--restore-draft")
+                .arg(draft_id)
+                .spawn()
+                .map(|_| ())
+        });
+        match result {
+            Ok(()) => true,
+            Err(err) => {
+                self.set_notice(format!("Restore window failed: {err}"));
+                false
+            }
         }
     }
 
@@ -591,10 +651,12 @@ Todo before shipping v1.0:\n\
     }
 
     fn handle_shortcuts(&mut self, ctx: &egui::Context) {
-        if self.pending_close.is_some() || self.vault_modal_open {
+        if self.pending_close.is_some() || self.vault_modal_open || self.settings_open {
             if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
                 self.pending_close = None;
                 self.vault_modal_open = false;
+                self.settings_open = false;
+                self.needs_editor_focus = true;
             }
             return;
         }
@@ -620,6 +682,7 @@ Todo before shipping v1.0:\n\
         let mut find_prev = false;
         let mut open_goto = false;
         let mut open_vault = false;
+        let mut open_settings = false;
         let mut zoom_in = false;
         let mut zoom_out = false;
         let mut zoom_reset = false;
@@ -635,10 +698,16 @@ Todo before shipping v1.0:\n\
         ctx.input_mut(|i| {
             if i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::N) {
                 new_window = true;
-            } else if i.consume_key(Modifiers::COMMAND, Key::T)
-                || i.consume_key(Modifiers::COMMAND, Key::N)
-            {
+            } else if i.consume_key(Modifiers::COMMAND, Key::N) {
+                if self.config.tabs_enabled {
+                    new_tab = true;
+                } else {
+                    new_window = true;
+                }
+            } else if i.consume_key(Modifiers::COMMAND, Key::T) && self.config.tabs_enabled {
                 new_tab = true;
+            } else if i.consume_key(Modifiers::COMMAND, Key::Comma) {
+                open_settings = true;
             } else if i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::S) {
                 save_as = true;
             } else if i.consume_key(Modifiers::COMMAND, Key::S) {
@@ -707,9 +776,11 @@ Todo before shipping v1.0:\n\
         });
 
         if new_window {
-            self.spawn_new_window();
+            self.spawn_new_window(None);
         } else if new_tab {
             self.new_tab(Document::new());
+        } else if open_settings {
+            self.settings_open = true;
         } else if save_as {
             self.save_tab_as(self.active_tab);
         } else if save {
@@ -857,13 +928,18 @@ Todo before shipping v1.0:\n\
                 ui.horizontal_centered(|ui| {
                     MenuBar::new().ui(ui, |ui| {
                         ui.menu_button("File", |ui| {
-                            if menu_item(ui, "New Tab", "⌘T") {
+                            if self.config.tabs_enabled {
+                                if menu_item(ui, "New Tab", "⌘T") {
+                                    ui.close();
+                                    self.new_tab(Document::new());
+                                }
+                                if menu_item(ui, "New Window", "⇧⌘N") {
+                                    ui.close();
+                                    self.spawn_new_window(None);
+                                }
+                            } else if menu_item(ui, "New Window", "⌘N") {
                                 ui.close();
-                                self.new_tab(Document::new());
-                            }
-                            if menu_item(ui, "New Window", "⇧⌘N") {
-                                ui.close();
-                                self.spawn_new_window();
+                                self.spawn_new_window(None);
                             }
                             if menu_item(ui, "Open…", "⌘O") {
                                 ui.close();
@@ -888,22 +964,21 @@ Todo before shipping v1.0:\n\
                                 ui.close();
                                 self.open_vault_modal();
                             }
-                            if menu_toggle(
-                                ui,
-                                "Auto-Archive Unsaved on Close",
-                                "",
-                                self.config.auto_archive_drafts,
-                            ) {
+                            if menu_item(ui, "Settings…", "⌘,") {
                                 ui.close();
-                                self.config.auto_archive_drafts = !self.config.auto_archive_drafts;
-                                self.persist_config();
+                                self.settings_open = true;
                             }
                             ui.separator();
-                            if menu_item(ui, "Close Tab", "⌘W") {
-                                ui.close();
-                                self.request_close_tab(&ctx, self.active_tab);
-                            }
-                            if menu_item(ui, "Close Window", "⌘Q") {
+                            if self.config.tabs_enabled || self.tabs.len() > 1 {
+                                if menu_item(ui, "Close Tab", "⌘W") {
+                                    ui.close();
+                                    self.request_close_tab(&ctx, self.active_tab);
+                                }
+                                if menu_item(ui, "Close Window", "⌘Q") {
+                                    ui.close();
+                                    self.request_close_window(&ctx);
+                                }
+                            } else if menu_item(ui, "Close Window", "⌘W") {
                                 ui.close();
                                 self.request_close_window(&ctx);
                             }
@@ -996,6 +1071,32 @@ Todo before shipping v1.0:\n\
                             self.set_theme(&ctx, self.config.theme.toggle_light_dark());
                         }
 
+                        let settings_btn = Button::new(
+                            RichText::new("Settings").size(11.5).color(p.text_muted),
+                        )
+                        .corner_radius(4.0);
+                        if ui
+                            .add(settings_btn)
+                            .on_hover_text("Preferences, Tabbed Mode & Vault settings (⌘,)")
+                            .clicked()
+                        {
+                            self.settings_open = true;
+                        }
+
+                        if !self.config.tabs_enabled {
+                            let new_win_btn = Button::new(
+                                RichText::new("+ New").size(11.5).color(p.text_muted),
+                            )
+                            .corner_radius(4.0);
+                            if ui
+                                .add(new_win_btn)
+                                .on_hover_text("Open a new independent window (⌘N)")
+                                .clicked()
+                            {
+                                self.spawn_new_window(None);
+                            }
+                        }
+
                         if self.vault_count > 0 {
                             let vault_btn = Button::new(
                                 RichText::new(format!("Vault ({})", self.vault_count))
@@ -1033,6 +1134,9 @@ Todo before shipping v1.0:\n\
     }
 
     fn render_tab_bar(&mut self, ui: &mut egui::Ui) {
+        if !self.config.tabs_enabled && self.tabs.len() <= 1 {
+            return;
+        }
         let p = self.config.theme.palette();
         let ctx = ui.ctx().clone();
 
@@ -1147,7 +1251,7 @@ Todo before shipping v1.0:\n\
             self.new_tab(Document::new());
         }
         if add_new_window {
-            self.spawn_new_window();
+            self.spawn_new_window(None);
         }
     }
 
@@ -1720,19 +1824,30 @@ Todo before shipping v1.0:\n\
         }
 
         if let Some(entry) = restore_entry {
-            let doc = Document::from_restored(entry.text.clone(), entry.line_ending());
             if self.current_tab().doc.is_blank_untitled() {
+                let doc = Document::from_restored(entry.text.clone(), entry.line_ending());
                 let id = self.current_tab().id;
                 self.tabs[self.active_tab] = Tab::new(id, doc);
+                let _ = vault::delete_draft(&entry.id);
+                self.vault_drafts.retain(|d| d.id != entry.id);
+                self.vault_count = vault::draft_count();
+                self.vault_modal_open = false;
                 self.needs_editor_focus = true;
-            } else {
+                self.set_notice("Draft restored from encrypted vault");
+            } else if self.config.tabs_enabled {
+                let doc = Document::from_restored(entry.text.clone(), entry.line_ending());
                 self.new_tab(doc);
+                let _ = vault::delete_draft(&entry.id);
+                self.vault_drafts.retain(|d| d.id != entry.id);
+                self.vault_count = vault::draft_count();
+                self.vault_modal_open = false;
+                self.set_notice("Draft restored into new tab");
+            } else if self.spawn_window_for_draft(&entry.id) {
+                self.vault_drafts.retain(|d| d.id != entry.id);
+                self.vault_count = self.vault_drafts.len();
+                self.vault_modal_open = false;
+                self.set_notice("Draft restored in new window");
             }
-            let _ = vault::delete_draft(&entry.id);
-            self.vault_drafts.retain(|d| d.id != entry.id);
-            self.vault_count = vault::draft_count();
-            self.vault_modal_open = false;
-            self.set_notice("Draft restored from encrypted vault");
         } else if let Some(id) = delete_id {
             let _ = vault::delete_draft(&id);
             self.vault_drafts.retain(|d| d.id != id);
@@ -1744,6 +1859,192 @@ Todo before shipping v1.0:\n\
             self.set_notice("Encrypted vault cleared");
         } else if close_modal {
             self.vault_modal_open = false;
+            self.needs_editor_focus = true;
+        }
+    }
+
+    fn render_settings_modal(&mut self, ctx: &egui::Context) {
+        if !self.settings_open {
+            return;
+        }
+
+        let p = self.config.theme.palette();
+        let mut close_modal = false;
+        let mut changed = false;
+        let mut new_theme: Option<Theme> = None;
+        let mut pin_changed = false;
+
+        let modal = Modal::new(Id::unique("settings_modal"))
+            .area(Modal::default_area(Id::unique("settings_modal")).fade_in(false))
+            .frame(modal_frame(p))
+            .backdrop_color(Color32::from_black_alpha(150))
+            .show(ctx, |ui| {
+                ui.visuals_mut().widgets.inactive.bg_fill = p.canvas_bg;
+                ui.visuals_mut().widgets.inactive.bg_stroke = Stroke::new(1.0, p.text_muted);
+                ui.visuals_mut().widgets.hovered.bg_stroke = Stroke::new(1.0, p.accent);
+
+                ui.set_min_width(420.0);
+                ui.set_max_width(460.0);
+
+                ui.label(
+                    RichText::new("Settings")
+                        .size(16.0)
+                        .strong()
+                        .color(p.text),
+                );
+                ui.add_space(10.0);
+
+                // Section: Windows & Tabs
+                ui.label(
+                    RichText::new("Windows & Tabs")
+                        .size(12.0)
+                        .strong()
+                        .color(p.accent),
+                );
+                ui.add_space(4.0);
+                if ui
+                    .checkbox(
+                        &mut self.config.tabs_enabled,
+                        "Enable Tabbed Mode (show tab bar inside window)",
+                    )
+                    .changed()
+                {
+                    changed = true;
+                }
+                ui.label(
+                    RichText::new("When off, ⌘N and opening files launch clean separate windows.")
+                        .size(11.5)
+                        .color(p.text_muted),
+                );
+
+                ui.add_space(12.0);
+
+                // Section: Unsaved Notes & Encrypted Vault
+                ui.label(
+                    RichText::new("Unsaved Notes & Vault")
+                        .size(12.0)
+                        .strong()
+                        .color(p.accent),
+                );
+                ui.add_space(4.0);
+                if ui
+                    .checkbox(
+                        &mut self.config.auto_archive_drafts,
+                        "Auto-archive unsaved notes to encrypted vault on close",
+                    )
+                    .changed()
+                {
+                    changed = true;
+                }
+                ui.label(
+                    RichText::new(
+                        "Encrypted with ChaCha20-Poly1305 (key in macOS Keychain). Restore anytime via ⇧⌘R.",
+                    )
+                    .size(11.5)
+                    .color(p.text_muted),
+                );
+
+                ui.add_space(12.0);
+
+                // Section: Editor & Appearance
+                ui.label(
+                    RichText::new("Editor & Appearance")
+                        .size(12.0)
+                        .strong()
+                        .color(p.accent),
+                );
+                ui.add_space(6.0);
+
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("Theme:").size(12.5).color(p.text));
+                    ui.add_space(4.0);
+                    for theme in Theme::ALL {
+                        let selected = self.config.theme == theme;
+                        let btn = Button::new(
+                            RichText::new(match theme {
+                                Theme::Light => "Light",
+                                Theme::Dark => "Dark",
+                                Theme::WarmPaper => "Paper",
+                                Theme::Nord => "Nord",
+                                Theme::SolarizedDark => "Solarized",
+                            })
+                            .size(11.5)
+                            .color(if selected { Color32::WHITE } else { p.text }),
+                        )
+                        .fill(if selected { p.accent } else { p.tab_inactive_bg })
+                        .corner_radius(5.0);
+                        if ui.add(btn).clicked() {
+                            new_theme = Some(theme);
+                        }
+                    }
+                });
+
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("Font:").size(12.5).color(p.text));
+                    ui.add_space(12.0);
+                    for font in FontChoice::ALL {
+                        if ui
+                            .radio_value(&mut self.config.font, font, font.label())
+                            .changed()
+                        {
+                            changed = true;
+                        }
+                    }
+                });
+
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    if ui
+                        .checkbox(&mut self.config.word_wrap, "Word Wrap")
+                        .changed()
+                    {
+                        changed = true;
+                    }
+                    ui.add_space(8.0);
+                    if ui
+                        .checkbox(&mut self.config.show_status_bar, "Status Bar")
+                        .changed()
+                    {
+                        changed = true;
+                    }
+                    ui.add_space(8.0);
+                    if ui
+                        .checkbox(&mut self.config.always_on_top, "Always on Top")
+                        .changed()
+                    {
+                        changed = true;
+                        pin_changed = true;
+                    }
+                });
+
+                ui.add_space(16.0);
+                ui.horizontal(|ui| {
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        let done_btn = Button::new(RichText::new("Done").color(Color32::WHITE))
+                            .fill(p.accent)
+                            .min_size(Vec2::new(72.0, 26.0));
+                        if ui.add(done_btn).clicked() {
+                            close_modal = true;
+                        }
+                    });
+                });
+            });
+
+        if modal.should_close() {
+            close_modal = true;
+        }
+        if let Some(theme) = new_theme {
+            self.set_theme(ctx, theme);
+        }
+        if pin_changed {
+            self.apply_window_level(ctx);
+        }
+        if changed {
+            self.persist_config();
+        }
+        if close_modal {
+            self.settings_open = false;
             self.needs_editor_focus = true;
         }
     }
@@ -1916,6 +2217,7 @@ impl eframe::App for NotepadApp {
 
         self.render_goto_modal(&ctx);
         self.render_vault_modal(&ctx);
+        self.render_settings_modal(&ctx);
         self.render_close_modal(&ctx);
 
         self.handle_screenshot_capture(&ctx);
@@ -1983,7 +2285,7 @@ mod tests {
 
     #[test]
     fn zoom_clamps_within_bounds() {
-        let mut app = NotepadApp::new(None, None);
+        let mut app = NotepadApp::new(None, None, None);
         app.config.zoom_percent = 100;
         for _ in 0..30 {
             app.zoom_in();
@@ -1999,7 +2301,7 @@ mod tests {
 
     #[test]
     fn multi_tab_new_and_time_date_do_not_disturb_previous_tab() {
-        let mut app = NotepadApp::new(None, None);
+        let mut app = NotepadApp::new(None, None, None);
         app.current_tab_mut().doc.text.push_str("First note");
         app.current_tab_mut().doc.sync_dirty();
         assert!(app.current_tab().doc.is_dirty());

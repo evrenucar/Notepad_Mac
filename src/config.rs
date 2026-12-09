@@ -34,6 +34,7 @@ impl FontChoice {
 #[serde(default)]
 pub struct AppConfig {
     pub theme: Theme,
+    pub tabs_enabled: bool,
     pub word_wrap: bool,
     pub show_status_bar: bool,
     pub font: FontChoice,
@@ -48,6 +49,7 @@ impl Default for AppConfig {
     fn default() -> Self {
         Self {
             theme: Theme::Dark,
+            tabs_enabled: false,
             word_wrap: true,
             show_status_bar: true,
             font: FontChoice::SfMono,
@@ -98,8 +100,10 @@ mod tests {
 
     #[test]
     fn config_round_trips_through_toml() {
+        assert!(!AppConfig::default().tabs_enabled);
         let cfg = AppConfig {
             theme: Theme::Nord,
+            tabs_enabled: true,
             word_wrap: false,
             show_status_bar: true,
             font: FontChoice::SfSans,
@@ -112,6 +116,7 @@ mod tests {
         let encoded = toml::to_string_pretty(&cfg).unwrap();
         let decoded: AppConfig = toml::from_str(&encoded).unwrap();
         assert_eq!(decoded.theme, Theme::Nord);
+        assert!(decoded.tabs_enabled);
         assert!(!decoded.word_wrap);
         assert_eq!(decoded.font, FontChoice::SfSans);
         assert_eq!(decoded.zoom_percent, 120);
