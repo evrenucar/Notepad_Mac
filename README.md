@@ -1,8 +1,8 @@
 <p align="center">
-  <img src="docs/assets/logo.png" alt="Notepad_Mac App Icon" width="128" height="128" />
+  <img src="docs/assets/logo.png" alt="Notepad App Icon" width="128" height="128" />
 </p>
 
-<h1 align="center">Notepad_Mac</h1>
+<h1 align="center">Notepad</h1>
 
 <p align="center">
   <strong>A lean, instant-launch, Windows Notepad-inspired native macOS editor in Rust.</strong><br />
@@ -12,13 +12,13 @@
 <p align="center">
   <img src="https://img.shields.io/badge/Rust-1.95%2B-orange?style=flat-square&logo=rust" alt="Rust" />
   <img src="https://img.shields.io/badge/macOS-Apple%20Silicon-black?style=flat-square&logo=apple" alt="macOS" />
-  <img src="https://img.shields.io/badge/UI-egui%20%2F%20eframe-38A8FF?style=flat-square" alt="egui" />
+  <img src="https://img.shields.io/badge/UI-egui%20%2F%20eframe-06B6D4?style=flat-square" alt="egui" />
   <img src="https://img.shields.io/badge/Vault-ChaCha20--Poly1305%20%2B%20Keychain-2ea043?style=flat-square" alt="Encrypted Vault" />
   <img src="https://img.shields.io/badge/Binary-4.9%20MB-6e7681?style=flat-square" alt="4.9 MB Binary" />
 </p>
 
 <p align="center">
-  <img src="docs/assets/screenshot_dark.png" alt="Notepad_Mac Refined Dark Theme" width="820" />
+  <img src="docs/assets/screenshot_dark.png" alt="Notepad Refined Dark Theme" width="820" />
 </p>
 
 ---
@@ -56,7 +56,7 @@
 
 ---
 
-## Why Notepad_Mac?
+## Why Notepad for macOS?
 
 - **Zero-friction scratchpad:** Opens directly to a focused single-pane blank canvas — no tab bar clutter, no file picker modal, no rich-text surprises.
 - **Full separate windows by default:** Press `⌘N` (or click `+ New`) to open as many independent windows side-by-side as you want without saving or closing previous notes. Opening a file (`⌘O`) or restoring a draft also opens cleanly in a new window when your current note has content.
@@ -85,11 +85,11 @@
 ## Install
 
 ### Download Release (macOS Apple Silicon)
-1. Download `Notepad_Mac-v1.1.0-macos-arm64.zip` from [Releases](../../releases).
-2. Unzip and drag `Notepad_Mac.app` into `/Applications`.
-3. Launch from **Spotlight** (`⌘Space` → `Notepad_Mac`) or open files from terminal:
+1. Download `Notepad-v1.2.0-macos-arm64.zip` from [Releases](../../releases).
+2. Unzip and drag `Notepad.app` into `/Applications`.
+3. Launch from **Spotlight** (`⌘Space` → `Notepad`) or open files from terminal:
    ```bash
-   open -a Notepad_Mac notes.txt
+   open -a Notepad notes.txt
    ```
 
 ### Build & Install from Source

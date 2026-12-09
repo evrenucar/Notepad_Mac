@@ -13,6 +13,8 @@ use crate::app::{NotepadApp, ScreenshotSpec};
 use crate::config::AppConfig;
 use crate::theme::Theme;
 
+const APP_ICON_PNG: &[u8] = include_bytes!("../assets/icon_256.png");
+
 fn main() -> eframe::Result<()> {
     let (initial_file, restore_draft_id, screenshot_spec) = parse_args();
     let cfg = AppConfig::load();
@@ -20,8 +22,8 @@ fn main() -> eframe::Result<()> {
     let initial_title = initial_file
         .as_ref()
         .and_then(|p| p.file_name())
-        .map(|n| format!("{} — Notepad_Mac", n.to_string_lossy()))
-        .unwrap_or_else(|| "Untitled — Notepad_Mac".to_owned());
+        .map(|n| format!("{} — Notepad", n.to_string_lossy()))
+        .unwrap_or_else(|| "Untitled — Notepad".to_owned());
 
     let (w, h) = if screenshot_spec.is_some() {
         (920.0, 600.0)
@@ -29,16 +31,22 @@ fn main() -> eframe::Result<()> {
         (cfg.window_width.max(420.0), cfg.window_height.max(280.0))
     };
 
+    let mut viewport = ViewportBuilder::default()
+        .with_title(initial_title)
+        .with_inner_size([w, h])
+        .with_min_inner_size([420.0, 280.0]);
+
+    if let Ok(icon) = eframe::icon_data::from_png_bytes(APP_ICON_PNG) {
+        viewport = viewport.with_icon(icon);
+    }
+
     let options = eframe::NativeOptions {
-        viewport: ViewportBuilder::default()
-            .with_title(initial_title)
-            .with_inner_size([w, h])
-            .with_min_inner_size([420.0, 280.0]),
+        viewport,
         ..Default::default()
     };
 
     eframe::run_native(
-        "Notepad_Mac",
+        "Notepad",
         options,
         Box::new(move |cc| {
             configure_fonts(&cc.egui_ctx);

@@ -168,9 +168,9 @@ impl Document {
 
     pub fn window_title(&self) -> String {
         if self.dirty {
-            format!("{} • — Notepad_Mac", self.display_name())
+            format!("{} • — Notepad", self.display_name())
         } else {
-            format!("{} — Notepad_Mac", self.display_name())
+            format!("{} — Notepad", self.display_name())
         }
     }
 
@@ -310,7 +310,7 @@ mod tests {
         assert!(!doc.is_dirty());
         assert!(doc.is_blank_untitled());
         assert_eq!(doc.display_name(), "Untitled");
-        assert_eq!(doc.window_title(), "Untitled — Notepad_Mac");
+        assert_eq!(doc.window_title(), "Untitled — Notepad");
         assert_eq!(doc.line_count(), 1);
         assert_eq!(doc.char_count(), 0);
     }
@@ -322,7 +322,7 @@ mod tests {
         doc.sync_dirty();
         assert!(doc.is_dirty());
         assert!(!doc.is_blank_untitled());
-        assert_eq!(doc.window_title(), "Untitled • — Notepad_Mac");
+        assert_eq!(doc.window_title(), "Untitled • — Notepad");
 
         doc.text.clear();
         doc.sync_dirty();

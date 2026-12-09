@@ -196,8 +196,8 @@ impl NotepadApp {
         let mut notes = Document::new();
         notes.path = Some(PathBuf::from("release_notes.txt"));
         notes.text = "\
-Notepad_Mac — Quick Notes\n\
-=========================\n\n\
+Notepad — Quick Notes\n\
+=====================\n\n\
 Just launch, type, and optionally save.\n\n\
 Highlights:\n\
   • Full separate windows by default (Cmd+N) + optional Tabbed Mode in Settings\n\
@@ -208,7 +208,7 @@ Highlights:\n\
 Todo before shipping:\n\
   [x] Clean single-pane window by default\n\
   [x] Optional Tabbed Mode toggle in Settings\n\
-  [x] Installed in /Applications for Spotlight launch\n"
+  [x] Installed as /Applications/Notepad.app for Spotlight\n"
             .to_owned();
         notes.sync_dirty();
         let mut tab1 = Tab::new(self.next_tab_id, notes);
