@@ -4,7 +4,7 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 APP_NAME="Notepad_Mac"
 CARGO_BIN="notepad_mac"
-VERSION="1.3.0"
+VERSION="1.4.0"
 BUNDLE_DIR="$ROOT_DIR/dist/${APP_NAME}.app"
 ZIP_PATH="$ROOT_DIR/dist/${APP_NAME}-v${VERSION}-macos-arm64.zip"
 DMG_PATH="$ROOT_DIR/dist/${APP_NAME}-v${VERSION}-macos-arm64.dmg"

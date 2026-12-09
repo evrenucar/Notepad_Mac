@@ -1,20 +1,23 @@
 mod app;
 mod config;
 mod document;
+mod macos_open;
 mod theme;
 
 use std::path::PathBuf;
-use std::sync::Arc;
 
-use eframe::egui::{self, FontData, FontDefinitions, FontFamily, ViewportBuilder};
+use eframe::egui::ViewportBuilder;
 
 use crate::app::{NotepadApp, ScreenshotSpec};
-use crate::config::AppConfig;
+use crate::config::{AppConfig, FontManager};
 use crate::theme::Theme;
 
 const APP_ICON_PNG: &[u8] = include_bytes!("../assets/icon_256.png");
 
 fn main() -> eframe::Result<()> {
+    // Register native macOS Finder "Open With" / double-click Apple Event handler early.
+    macos_open::install();
+
     let (initial_file, screenshot_spec) = parse_args();
     let cfg = AppConfig::load();
 
@@ -48,8 +51,13 @@ fn main() -> eframe::Result<()> {
         "Notepad_Mac",
         options,
         Box::new(move |cc| {
-            configure_fonts(&cc.egui_ctx);
-            Ok(Box::new(NotepadApp::new(initial_file, screenshot_spec)))
+            macos_open::set_context(cc.egui_ctx.clone());
+            let font_mgr = FontManager::new(cfg.font, &cc.egui_ctx);
+            Ok(Box::new(NotepadApp::new(
+                initial_file,
+                screenshot_spec,
+                font_mgr,
+            )))
         }),
     )
 }
@@ -88,24 +96,4 @@ fn parse_args() -> (Option<PathBuf>, Option<ScreenshotSpec>) {
     });
 
     (initial_file, spec)
-}
-
-fn configure_fonts(ctx: &egui::Context) {
-    let mut fonts = FontDefinitions::default();
-
-    // Load native macOS SF Mono for crisp Retina monospace editing.
-    // Keep egui's clean regular-weight proportional font for UI chrome & symbols (⌘, ⇧, ⌥, •).
-    if let Ok(bytes) = std::fs::read("/System/Library/Fonts/SFNSMono.ttf") {
-        fonts.font_data.insert(
-            "sf_mono".to_owned(),
-            Arc::new(FontData::from_owned(bytes)),
-        );
-        fonts
-            .families
-            .entry(FontFamily::Monospace)
-            .or_default()
-            .insert(0, "sf_mono".to_owned());
-    }
-
-    ctx.set_fonts(fonts);
 }

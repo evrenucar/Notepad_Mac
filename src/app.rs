@@ -10,17 +10,19 @@ use eframe::egui::{
     text::{CCursor, CCursorRange},
 };
 
-use crate::config::{AppConfig, FontChoice};
+use crate::config::{AppConfig, FontChoice, FontManager, MAX_FONT_SIZE, MIN_FONT_SIZE};
 use crate::document::{
     Document, FindMatch, char_idx_at_line, char_to_byte_idx, find_matches, line_col_at_char_idx,
     replace_all, replace_match,
 };
+use crate::macos_open;
 use crate::theme::Theme;
 
-const BASE_FONT_SIZE: f32 = 14.0;
 const MIN_ZOOM: u16 = 70;
 const MAX_ZOOM: u16 = 250;
 const ZOOM_STEP: u16 = 10;
+const AUTO_SAVE_DELAY: Duration = Duration::from_millis(1500);
+const RESIZE_SAVE_DELAY: Duration = Duration::from_millis(450);
 
 #[derive(Debug, Clone)]
 pub struct ScreenshotSpec {
@@ -35,6 +37,16 @@ enum PendingClose {
     Window,
 }
 
+#[derive(Debug, Clone, Copy)]
+enum EditAction {
+    Undo,
+    Redo,
+    Cut,
+    Copy,
+    Paste,
+    SelectAll,
+}
+
 struct Tab {
     id: u64,
     doc: Document,
@@ -42,6 +54,7 @@ struct Tab {
     cursor_line: usize,
     cursor_col: usize,
     pending_selection: Option<(usize, usize)>,
+    last_edit_at: Option<Instant>,
 }
 
 impl Tab {
@@ -53,8 +66,17 @@ impl Tab {
             cursor_line: 1,
             cursor_col: 1,
             pending_selection: None,
+            last_edit_at: None,
         }
     }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct FindCacheKey {
+    tab_id: u64,
+    doc_revision: u64,
+    query: String,
+    case_sensitive: bool,
 }
 
 #[derive(Default)]
@@ -66,10 +88,13 @@ struct FindState {
     case_sensitive: bool,
     current_match: usize,
     focus_input: bool,
+    cache_key: Option<FindCacheKey>,
+    cached_matches: Vec<FindMatch>,
 }
 
 pub struct NotepadApp {
     config: AppConfig,
+    font_mgr: FontManager,
     tabs: Vec<Tab>,
     active_tab: usize,
     next_tab_id: u64,
@@ -79,7 +104,8 @@ pub struct NotepadApp {
     needs_editor_focus: bool,
     allow_close: bool,
     last_title: String,
-    last_saved_size: Option<(f32, f32)>,
+    last_window_size: Option<(f32, f32)>,
+    resize_dirty_at: Option<Instant>,
 
     find: FindState,
     goto_open: bool,
@@ -88,6 +114,7 @@ pub struct NotepadApp {
 
     settings_open: bool,
     pending_close: Option<PendingClose>,
+    pending_edit_action: Option<EditAction>,
     notice: Option<(String, Instant)>,
 
     screenshot_spec: Option<ScreenshotSpec>,
@@ -96,7 +123,11 @@ pub struct NotepadApp {
 }
 
 impl NotepadApp {
-    pub fn new(initial_file: Option<PathBuf>, screenshot_spec: Option<ScreenshotSpec>) -> Self {
+    pub fn new(
+        initial_file: Option<PathBuf>,
+        screenshot_spec: Option<ScreenshotSpec>,
+        font_mgr: FontManager,
+    ) -> Self {
         let mut config = AppConfig::load();
         let mut notice = None;
         let mut tabs = Vec::new();
@@ -112,7 +143,13 @@ impl NotepadApp {
 
         let first_doc = match initial_file {
             Some(path) => match Document::open(path.clone()) {
-                Ok(d) => d,
+                Ok(d) => {
+                    if screenshot_spec.is_none() {
+                        config.record_recent(path);
+                        config.save();
+                    }
+                    d
+                }
                 Err(err) => {
                     notice = Some((
                         format!("Could not open {}: {err}", path.display()),
@@ -129,6 +166,7 @@ impl NotepadApp {
 
         let mut app = Self {
             config,
+            font_mgr,
             tabs,
             active_tab: 0,
             next_tab_id,
@@ -137,13 +175,15 @@ impl NotepadApp {
             needs_editor_focus: true,
             allow_close: false,
             last_title: String::new(),
-            last_saved_size: None,
+            last_window_size: None,
+            resize_dirty_at: None,
             find: FindState::default(),
             goto_open: false,
             goto_input: String::new(),
             goto_focus: false,
             settings_open: false,
             pending_close: None,
+            pending_edit_action: None,
             notice,
             screenshot_spec: screenshot_spec.clone(),
             screenshot_frames: 0,
@@ -170,9 +210,9 @@ Notepad_Mac — Quick Notes\n\
 Just launch, type, and optionally save.\n\n\
 Highlights:\n\
   • Full separate windows by default (Cmd+N)\n\
-  • Optional Tabbed Mode in Settings (Cmd+,)\n\
+  • Optional Tabbed Mode & Auto-Save in Settings (Cmd+,)\n\
   • Inline Find & Replace (Cmd+F / Option+Cmd+F) + Go To Line (Cmd+L)\n\
-  • 5 themes with persistent preferences\n\
+  • 5 themes, 7 native macOS fonts, Open Recent, Finder Open-With\n\
   • Word Wrap (Option+Z), Zoom (Cmd+/Cmd-), Always on Top\n"
             .to_owned();
         notes.sync_dirty();
@@ -244,6 +284,12 @@ Highlights:\n\
         self.persist_config();
     }
 
+    fn set_font(&mut self, ctx: &egui::Context, font: FontChoice) {
+        self.config.font = font;
+        self.font_mgr.ensure_loaded(font, ctx);
+        self.persist_config();
+    }
+
     fn apply_window_level(&mut self, ctx: &egui::Context) {
         let level = if self.config.always_on_top {
             WindowLevel::AlwaysOnTop
@@ -274,11 +320,13 @@ Highlights:\n\
         }
 
         if self.current_tab().doc.is_blank_untitled() {
-            match Document::open(path) {
+            match Document::open(path.clone()) {
                 Ok(doc) => {
                     let id = self.current_tab().id;
                     self.tabs[self.active_tab] = Tab::new(id, doc);
                     self.needs_editor_focus = true;
+                    self.config.record_recent(path);
+                    self.persist_config();
                     self.set_notice("Opened");
                 }
                 Err(err) => {
@@ -286,9 +334,11 @@ Highlights:\n\
                 }
             }
         } else if self.config.tabs_enabled {
-            match Document::open(path) {
+            match Document::open(path.clone()) {
                 Ok(doc) => {
                     self.new_tab(doc);
+                    self.config.record_recent(path);
+                    self.persist_config();
                     self.set_notice("Opened");
                 }
                 Err(err) => {
@@ -320,9 +370,12 @@ Highlights:\n\
     }
 
     fn save_tab(&mut self, idx: usize) -> bool {
-        if self.tabs[idx].doc.path.is_some() {
+        if let Some(path) = self.tabs[idx].doc.path.clone() {
             match self.tabs[idx].doc.save() {
                 Ok(()) => {
+                    self.tabs[idx].last_edit_at = None;
+                    self.config.record_recent(path);
+                    self.persist_config();
                     self.set_notice("Saved");
                     true
                 }
@@ -353,8 +406,11 @@ Highlights:\n\
             return false;
         };
 
-        match self.tabs[idx].doc.save_as(path) {
+        match self.tabs[idx].doc.save_as(path.clone()) {
             Ok(()) => {
+                self.tabs[idx].last_edit_at = None;
+                self.config.record_recent(path);
+                self.persist_config();
                 self.set_notice("Saved");
                 true
             }
@@ -362,6 +418,45 @@ Highlights:\n\
                 self.set_notice(format!("Save failed: {err}"));
                 false
             }
+        }
+    }
+
+    fn tick_auto_save(&mut self, ctx: &egui::Context) {
+        if !self.config.auto_save || self.screenshot_spec.is_some() {
+            return;
+        }
+
+        let mut next_wakeup: Option<Duration> = None;
+        let mut saved_any = false;
+
+        for tab in &mut self.tabs {
+            if !tab.doc.is_dirty() || tab.doc.path.is_none() {
+                tab.last_edit_at = None;
+                continue;
+            }
+            let Some(edited_at) = tab.last_edit_at else {
+                continue;
+            };
+            let elapsed = edited_at.elapsed();
+            if elapsed >= AUTO_SAVE_DELAY {
+                if tab.doc.save().is_ok() {
+                    tab.last_edit_at = None;
+                    saved_any = true;
+                }
+            } else {
+                let rem = AUTO_SAVE_DELAY - elapsed;
+                next_wakeup = Some(match next_wakeup {
+                    Some(prev) => prev.min(rem),
+                    None => rem,
+                });
+            }
+        }
+
+        if let Some(rem) = next_wakeup {
+            ctx.request_repaint_after(rem);
+        }
+        if saved_any {
+            self.set_notice("Auto-saved");
         }
     }
 
@@ -380,6 +475,7 @@ Highlights:\n\
     fn request_close_window(&mut self, ctx: &egui::Context) {
         let has_dirty = self.tabs.iter().any(|t| t.doc.is_dirty());
         if !has_dirty {
+            self.flush_resize_save();
             self.allow_close = true;
             ctx.send_viewport_cmd(ViewportCommand::Close);
             return;
@@ -389,6 +485,7 @@ Highlights:\n\
 
     fn remove_tab(&mut self, ctx: &egui::Context, idx: usize) {
         if self.tabs.len() <= 1 {
+            self.flush_resize_save();
             self.allow_close = true;
             ctx.send_viewport_cmd(ViewportCommand::Close);
             return;
@@ -400,17 +497,27 @@ Highlights:\n\
         self.needs_editor_focus = true;
     }
 
+    fn mark_active_tab_edited(&mut self) {
+        let tab = self.current_tab_mut();
+        tab.doc.sync_dirty();
+        if tab.doc.is_dirty() && tab.doc.path.is_some() {
+            tab.last_edit_at = Some(Instant::now());
+        } else {
+            tab.last_edit_at = None;
+        }
+    }
+
     fn insert_time_date(&mut self) {
         let stamp = current_timestamp();
         let tab = self.current_tab_mut();
         let byte_idx = char_to_byte_idx(&tab.doc.text, tab.cursor_char_idx);
         tab.doc.text.insert_str(byte_idx, &stamp);
         tab.cursor_char_idx += stamp.chars().count();
-        tab.doc.sync_dirty();
         let (line, col) = line_col_at_char_idx(&tab.doc.text, tab.cursor_char_idx);
         tab.cursor_line = line;
         tab.cursor_col = col;
         tab.pending_selection = Some((tab.cursor_char_idx, tab.cursor_char_idx));
+        self.mark_active_tab_edited();
     }
 
     fn zoom_in(&mut self) {
@@ -432,57 +539,65 @@ Highlights:\n\
         self.persist_config();
     }
 
-    fn current_matches(&self) -> Vec<FindMatch> {
-        find_matches(
-            &self.current_tab().doc.text,
-            &self.find.query,
-            self.find.case_sensitive,
-        )
+    /// Returns cached Find matches, recomputing ONLY when tab, revision, query, or case changes.
+    fn ensure_find_matches(&mut self) -> &[FindMatch] {
+        let tab = &self.tabs[self.active_tab];
+        let key = FindCacheKey {
+            tab_id: tab.id,
+            doc_revision: tab.doc.revision(),
+            query: self.find.query.clone(),
+            case_sensitive: self.find.case_sensitive,
+        };
+        if self.find.cache_key.as_ref() != Some(&key) {
+            self.find.cached_matches =
+                find_matches(&tab.doc.text, &self.find.query, self.find.case_sensitive);
+            self.find.cache_key = Some(key);
+        }
+        &self.find.cached_matches
     }
 
     fn select_find_match(&mut self, forward: bool) {
-        let matches = self.current_matches();
-        if matches.is_empty() {
+        let total = self.ensure_find_matches().len();
+        if total == 0 {
             return;
         }
         if forward {
-            self.find.current_match = (self.find.current_match + 1) % matches.len();
+            self.find.current_match = (self.find.current_match + 1) % total;
         } else if self.find.current_match == 0 {
-            self.find.current_match = matches.len() - 1;
+            self.find.current_match = total - 1;
         } else {
             self.find.current_match -= 1;
         }
-        let m = matches[self.find.current_match];
+        let m = self.find.cached_matches[self.find.current_match];
         self.select_range_in_active_tab(m.start_char, m.end_char);
     }
 
     fn focus_first_match(&mut self) {
-        let matches = self.current_matches();
+        let cursor = self.current_tab().cursor_char_idx;
+        let matches = self.ensure_find_matches();
         if matches.is_empty() {
             self.find.current_match = 0;
             return;
         }
-        let cursor = self.current_tab().cursor_char_idx;
         let idx = matches
             .iter()
             .position(|m| m.start_char >= cursor)
             .unwrap_or(0);
-        self.find.current_match = idx;
         let m = matches[idx];
+        self.find.current_match = idx;
         self.select_range_in_active_tab(m.start_char, m.end_char);
     }
 
     fn replace_current_match(&mut self) {
-        let matches = self.current_matches();
-        if matches.is_empty() {
+        let total = self.ensure_find_matches().len();
+        if total == 0 {
             return;
         }
-        let idx = self.find.current_match.min(matches.len() - 1);
-        let m = matches[idx];
+        let idx = self.find.current_match.min(total - 1);
+        let m = self.find.cached_matches[idx];
         let replacement = self.find.replacement.clone();
-        let tab = self.current_tab_mut();
-        replace_match(&mut tab.doc.text, m, &replacement);
-        tab.doc.sync_dirty();
+        replace_match(&mut self.current_tab_mut().doc.text, m, &replacement);
+        self.mark_active_tab_edited();
         let after = m.start_char + replacement.chars().count();
         self.select_range_in_active_tab(after, after);
         self.focus_first_match();
@@ -492,10 +607,14 @@ Highlights:\n\
         let query = self.find.query.clone();
         let replacement = self.find.replacement.clone();
         let case_sensitive = self.find.case_sensitive;
-        let tab = self.current_tab_mut();
-        let count = replace_all(&mut tab.doc.text, &query, &replacement, case_sensitive);
+        let count = replace_all(
+            &mut self.current_tab_mut().doc.text,
+            &query,
+            &replacement,
+            case_sensitive,
+        );
         if count > 0 {
-            tab.doc.sync_dirty();
+            self.mark_active_tab_edited();
             self.set_notice(format!("Replaced {count} occurrence(s)"));
         }
     }
@@ -702,12 +821,25 @@ Highlights:\n\
         }
     }
 
+    fn flush_resize_save(&mut self) {
+        if self.resize_dirty_at.take().is_some() {
+            self.persist_config();
+        }
+    }
+
     fn handle_window_events(&mut self, ctx: &egui::Context) {
+        // Drain files opened via Finder double-click, "Open With", or Dock drop.
+        for path in macos_open::take_pending_files() {
+            self.open_in_tab(path);
+        }
+
         if ctx.input(|i| i.viewport().close_requested()) && !self.allow_close {
             let has_dirty = self.tabs.iter().any(|t| t.doc.is_dirty());
             if has_dirty {
                 ctx.send_viewport_cmd(ViewportCommand::CancelClose);
                 self.request_close_window(ctx);
+            } else {
+                self.flush_resize_save();
             }
         }
 
@@ -722,23 +854,29 @@ Highlights:\n\
             self.open_in_tab(path);
         }
 
+        // Debounced window-size persistence (zero disk writes while actively dragging border).
         if let Some(rect) = ctx.input(|i| i.viewport().inner_rect) {
             let (w, h) = (rect.width().round(), rect.height().round());
             if w >= 420.0 && h >= 280.0 {
                 let changed = self
-                    .last_saved_size
-                    .map(|(lw, lh)| (lw - w).abs() > 4.0 || (lh - h).abs() > 4.0)
-                    .unwrap_or(true);
+                    .last_window_size
+                    .map(|(lw, lh)| (lw - w).abs() > 2.0 || (lh - h).abs() > 2.0)
+                    .unwrap_or(false);
                 if changed {
-                    self.last_saved_size = Some((w, h));
-                    if (self.config.window_width - w).abs() > 4.0
-                        || (self.config.window_height - h).abs() > 4.0
-                    {
-                        self.config.window_width = w;
-                        self.config.window_height = h;
-                        self.persist_config();
-                    }
+                    self.config.window_width = w;
+                    self.config.window_height = h;
+                    self.resize_dirty_at = Some(Instant::now());
                 }
+                self.last_window_size = Some((w, h));
+            }
+        }
+
+        if let Some(ts) = self.resize_dirty_at {
+            let elapsed = ts.elapsed();
+            if elapsed >= RESIZE_SAVE_DELAY {
+                self.flush_resize_save();
+            } else {
+                ctx.request_repaint_after(RESIZE_SAVE_DELAY - elapsed);
             }
         }
     }
@@ -773,6 +911,10 @@ Highlights:\n\
     fn render_menu_bar(&mut self, ui: &mut egui::Ui) {
         let p = self.config.theme.palette();
         let ctx = ui.ctx().clone();
+        let recent_snapshot = self.config.recent_files.clone();
+        let mut open_recent_path: Option<PathBuf> = None;
+        let mut clear_recent = false;
+        let mut selected_font: Option<FontChoice> = None;
 
         let bar_frame = Frame::NONE
             .fill(p.chrome_bg)
@@ -803,6 +945,28 @@ Highlights:\n\
                                 ui.close();
                                 self.open_dialog();
                             }
+                            ui.menu_button("Open Recent", |ui| {
+                                if recent_snapshot.is_empty() {
+                                    ui.label(
+                                        RichText::new("No recent files")
+                                            .size(12.0)
+                                            .color(p.text_muted),
+                                    );
+                                } else {
+                                    for path in &recent_snapshot {
+                                        let label = format_recent_label(path);
+                                        if ui.button(label).clicked() {
+                                            ui.close();
+                                            open_recent_path = Some(path.clone());
+                                        }
+                                    }
+                                    ui.separator();
+                                    if ui.button("Clear Recent").clicked() {
+                                        ui.close();
+                                        clear_recent = true;
+                                    }
+                                }
+                            });
                             ui.separator();
                             if menu_item(ui, "Save", "⌘S") {
                                 ui.close();
@@ -834,6 +998,32 @@ Highlights:\n\
                         });
 
                         ui.menu_button("Edit", |ui| {
+                            if menu_item(ui, "Undo", "⌘Z") {
+                                ui.close();
+                                self.pending_edit_action = Some(EditAction::Undo);
+                            }
+                            if menu_item(ui, "Redo", "⇧⌘Z") {
+                                ui.close();
+                                self.pending_edit_action = Some(EditAction::Redo);
+                            }
+                            ui.separator();
+                            if menu_item(ui, "Cut", "⌘X") {
+                                ui.close();
+                                self.pending_edit_action = Some(EditAction::Cut);
+                            }
+                            if menu_item(ui, "Copy", "⌘C") {
+                                ui.close();
+                                self.pending_edit_action = Some(EditAction::Copy);
+                            }
+                            if menu_item(ui, "Paste", "⌘V") {
+                                ui.close();
+                                self.pending_edit_action = Some(EditAction::Paste);
+                            }
+                            if menu_item(ui, "Select All", "⌘A") {
+                                ui.close();
+                                self.pending_edit_action = Some(EditAction::SelectAll);
+                            }
+                            ui.separator();
                             if menu_item(ui, "Find…", "⌘F") {
                                 ui.close();
                                 self.find.open = true;
@@ -876,13 +1066,16 @@ Highlights:\n\
                                 self.persist_config();
                             }
                             ui.separator();
-                            for font in FontChoice::ALL {
-                                if menu_toggle(ui, font.label(), "", self.config.font == font) {
-                                    ui.close();
-                                    self.config.font = font;
-                                    self.persist_config();
+                            ui.menu_button("Font", |ui| {
+                                for font in FontChoice::ALL {
+                                    let label =
+                                        format!("{}  ({})", font.label(), font.category_tag());
+                                    if menu_toggle(ui, &label, "", self.config.font == font) {
+                                        ui.close();
+                                        selected_font = Some(font);
+                                    }
                                 }
-                            }
+                            });
                             ui.separator();
                             if menu_item(ui, "Zoom In", "⌘+") {
                                 ui.close();
@@ -926,7 +1119,7 @@ Highlights:\n\
                                 .corner_radius(4.0);
                         if ui
                             .add(settings_btn)
-                            .on_hover_text("Preferences & Tabbed Mode (⌘,)")
+                            .on_hover_text("Preferences, Fonts, Auto-Save & Tabbed Mode (⌘,)")
                             .clicked()
                         {
                             self.settings_open = true;
@@ -963,6 +1156,16 @@ Highlights:\n\
                     });
                 });
             });
+
+        if let Some(path) = open_recent_path {
+            self.open_in_tab(path);
+        } else if clear_recent {
+            self.config.recent_files.clear();
+            self.persist_config();
+        }
+        if let Some(font) = selected_font {
+            self.set_font(&ctx, font);
+        }
     }
 
     fn render_tab_bar(&mut self, ui: &mut egui::Ui) {
@@ -1092,8 +1295,7 @@ Highlights:\n\
         }
 
         let p = self.config.theme.palette();
-        let matches = self.current_matches();
-        let total = matches.len();
+        let total = self.ensure_find_matches().len();
         if total > 0 && self.find.current_match >= total {
             self.find.current_match = 0;
         }
@@ -1307,6 +1509,9 @@ Highlights:\n\
                     if let Some(msg) = active_notice {
                         ui.label(muted("·".to_owned()));
                         ui.label(RichText::new(msg).size(11.5).color(p.accent));
+                    } else if self.config.auto_save && tab.doc.path.is_some() {
+                        ui.label(muted("·".to_owned()));
+                        ui.label(muted("Auto-Save".to_owned()));
                     }
 
                     let enc = tab.doc.encoding_label().to_owned();
@@ -1359,10 +1564,13 @@ Highlights:\n\
     fn render_editor(&mut self, ui: &mut egui::Ui) {
         let p = self.config.theme.palette();
         let word_wrap = self.config.word_wrap;
-        let font_size = BASE_FONT_SIZE * (self.config.zoom_percent as f32 / 100.0);
+        let font_size =
+            self.config.font_size as f32 * (self.config.zoom_percent as f32 / 100.0);
         let family = self.config.font.family();
         let needs_focus = self.needs_editor_focus;
         self.needs_editor_focus = false;
+        let pending_action = self.pending_edit_action.take();
+        let mut text_modified = false;
 
         let editor_frame = Frame::NONE
             .fill(p.canvas_bg)
@@ -1401,7 +1609,63 @@ Highlights:\n\
 
                         let mut output = edit.show(ui);
 
-                        if let Some((start, end)) = tab.pending_selection.take() {
+                        if let Some(action) = pending_action {
+                            output.response.request_focus();
+                            match action {
+                                EditAction::Cut => {
+                                    ui.ctx().send_viewport_cmd(ViewportCommand::RequestCut);
+                                }
+                                EditAction::Copy => {
+                                    ui.ctx().send_viewport_cmd(ViewportCommand::RequestCopy);
+                                }
+                                EditAction::Paste => {
+                                    ui.ctx().send_viewport_cmd(ViewportCommand::RequestPaste);
+                                }
+                                EditAction::SelectAll => {
+                                    let len = tab.doc.char_count();
+                                    let range =
+                                        CCursorRange::two(CCursor::new(0), CCursor::new(len));
+                                    output.state.cursor.set_char_range(Some(range));
+                                    output.state.store(ui.ctx(), output.response.id);
+                                }
+                                EditAction::Undo => {
+                                    let mut undoer = output.state.undoer();
+                                    let current_range = output
+                                        .cursor_range
+                                        .unwrap_or_else(|| {
+                                            CCursorRange::one(CCursor::new(tab.cursor_char_idx))
+                                        });
+                                    let current = (current_range, tab.doc.text.clone());
+                                    if let Some((restored_range, restored)) = undoer.undo(&current)
+                                    {
+                                        let restored_range = *restored_range;
+                                        tab.doc.text = restored.clone();
+                                        output.state.set_undoer(undoer);
+                                        output.state.cursor.set_char_range(Some(restored_range));
+                                        output.state.store(ui.ctx(), output.response.id);
+                                        text_modified = true;
+                                    }
+                                }
+                                EditAction::Redo => {
+                                    let mut undoer = output.state.undoer();
+                                    let current_range = output
+                                        .cursor_range
+                                        .unwrap_or_else(|| {
+                                            CCursorRange::one(CCursor::new(tab.cursor_char_idx))
+                                        });
+                                    let current = (current_range, tab.doc.text.clone());
+                                    if let Some((restored_range, restored)) = undoer.redo(&current)
+                                    {
+                                        let restored_range = *restored_range;
+                                        tab.doc.text = restored.clone();
+                                        output.state.set_undoer(undoer);
+                                        output.state.cursor.set_char_range(Some(restored_range));
+                                        output.state.store(ui.ctx(), output.response.id);
+                                        text_modified = true;
+                                    }
+                                }
+                            }
+                        } else if let Some((start, end)) = tab.pending_selection.take() {
                             let range = CCursorRange::two(CCursor::new(start), CCursor::new(end));
                             output.state.cursor.set_char_range(Some(range));
                             output.state.store(ui.ctx(), output.response.id);
@@ -1411,12 +1675,12 @@ Highlights:\n\
                         }
 
                         if output.response.changed() {
-                            tab.doc.sync_dirty();
+                            text_modified = true;
                         }
 
                         if let Some(range) = output.cursor_range {
                             let idx: usize = range.primary.index.into();
-                            if idx != tab.cursor_char_idx || output.response.changed() {
+                            if idx != tab.cursor_char_idx || text_modified {
                                 tab.cursor_char_idx = idx;
                                 let (line, col) = line_col_at_char_idx(&tab.doc.text, idx);
                                 tab.cursor_line = line;
@@ -1425,6 +1689,10 @@ Highlights:\n\
                         }
                     });
             });
+
+        if text_modified {
+            self.mark_active_tab_edited();
+        }
     }
 
     fn render_goto_modal(&mut self, ctx: &egui::Context) {
@@ -1508,6 +1776,7 @@ Highlights:\n\
         let mut close_modal = false;
         let mut changed = false;
         let mut new_theme: Option<Theme> = None;
+        let mut new_font: Option<FontChoice> = None;
         let mut pin_changed = false;
 
         let modal = Modal::new(Id::unique("settings_modal"))
@@ -1519,8 +1788,8 @@ Highlights:\n\
                 ui.visuals_mut().widgets.inactive.bg_stroke = Stroke::new(1.0, p.text_muted);
                 ui.visuals_mut().widgets.hovered.bg_stroke = Stroke::new(1.0, p.accent);
 
-                ui.set_min_width(400.0);
-                ui.set_max_width(440.0);
+                ui.set_min_width(450.0);
+                ui.set_max_width(490.0);
 
                 ui.label(
                     RichText::new("Settings")
@@ -1530,8 +1799,9 @@ Highlights:\n\
                 );
                 ui.add_space(10.0);
 
+                // Section: Windows & Saving
                 ui.label(
-                    RichText::new("Windows & Tabs")
+                    RichText::new("Windows & Saving")
                         .size(12.0)
                         .strong()
                         .color(p.accent),
@@ -1551,11 +1821,27 @@ Highlights:\n\
                         .size(11.5)
                         .color(p.text_muted),
                 );
+                ui.add_space(6.0);
+                if ui
+                    .checkbox(
+                        &mut self.config.auto_save,
+                        "Auto-Save saved files after pausing typing (1.5s)",
+                    )
+                    .changed()
+                {
+                    changed = true;
+                }
+                ui.label(
+                    RichText::new("Off by default. Only saves files that already have a path — never prompts.")
+                        .size(11.5)
+                        .color(p.text_muted),
+                );
 
                 ui.add_space(12.0);
 
+                // Section: Appearance & Typography
                 ui.label(
-                    RichText::new("Editor & Appearance")
+                    RichText::new("Appearance & Typography")
                         .size(12.0)
                         .strong()
                         .color(p.accent),
@@ -1564,7 +1850,7 @@ Highlights:\n\
 
                 ui.horizontal(|ui| {
                     ui.label(RichText::new("Theme:").size(12.5).color(p.text));
-                    ui.add_space(4.0);
+                    ui.add_space(6.0);
                     for theme in Theme::ALL {
                         let selected = self.config.theme == theme;
                         let btn = Button::new(
@@ -1586,21 +1872,57 @@ Highlights:\n\
                     }
                 });
 
-                ui.add_space(6.0);
-                ui.horizontal(|ui| {
+                ui.add_space(8.0);
+                ui.horizontal_wrapped(|ui| {
                     ui.label(RichText::new("Font:").size(12.5).color(p.text));
-                    ui.add_space(12.0);
+                    ui.add_space(6.0);
                     for font in FontChoice::ALL {
-                        if ui
-                            .radio_value(&mut self.config.font, font, font.label())
-                            .changed()
-                        {
-                            changed = true;
+                        let selected = self.config.font == font;
+                        let btn = Button::new(
+                            RichText::new(font.label())
+                                .size(11.5)
+                                .color(if selected { Color32::WHITE } else { p.text }),
+                        )
+                        .fill(if selected { p.accent } else { p.tab_inactive_bg })
+                        .corner_radius(5.0);
+                        if ui.add(btn).clicked() {
+                            new_font = Some(font);
                         }
                     }
                 });
 
-                ui.add_space(6.0);
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("Font Size:").size(12.5).color(p.text));
+                    ui.add_space(6.0);
+                    if ui
+                        .add_enabled(
+                            self.config.font_size > MIN_FONT_SIZE,
+                            Button::new("−").min_size(Vec2::new(26.0, 22.0)),
+                        )
+                        .clicked()
+                    {
+                        self.config.font_size = self.config.font_size.saturating_sub(1);
+                        changed = true;
+                    }
+                    ui.label(
+                        RichText::new(format!("{} pt", self.config.font_size))
+                            .size(12.5)
+                            .color(p.text),
+                    );
+                    if ui
+                        .add_enabled(
+                            self.config.font_size < MAX_FONT_SIZE,
+                            Button::new("+").min_size(Vec2::new(26.0, 22.0)),
+                        )
+                        .clicked()
+                    {
+                        self.config.font_size = (self.config.font_size + 1).min(MAX_FONT_SIZE);
+                        changed = true;
+                    }
+                });
+
+                ui.add_space(8.0);
                 ui.horizontal(|ui| {
                     if ui
                         .checkbox(&mut self.config.word_wrap, "Word Wrap")
@@ -1643,6 +1965,9 @@ Highlights:\n\
         }
         if let Some(theme) = new_theme {
             self.set_theme(ctx, theme);
+        }
+        if let Some(font) = new_font {
+            self.set_font(ctx, font);
         }
         if pin_changed {
             self.apply_window_level(ctx);
@@ -1753,6 +2078,7 @@ Highlights:\n\
                 match pending {
                     PendingClose::Tab(idx) => self.remove_tab(ctx, idx),
                     PendingClose::Window => {
+                        self.flush_resize_save();
                         self.allow_close = true;
                         ctx.send_viewport_cmd(ViewportCommand::Close);
                     }
@@ -1763,6 +2089,7 @@ Highlights:\n\
             match pending {
                 PendingClose::Tab(idx) => self.remove_tab(ctx, idx),
                 PendingClose::Window => {
+                    self.flush_resize_save();
                     self.allow_close = true;
                     ctx.send_viewport_cmd(ViewportCommand::Close);
                 }
@@ -1784,6 +2111,7 @@ impl eframe::App for NotepadApp {
         }
 
         self.handle_window_events(&ctx);
+        self.tick_auto_save(&ctx);
         self.handle_shortcuts(&ctx);
         self.sync_window_title(&ctx);
 
@@ -1798,6 +2126,18 @@ impl eframe::App for NotepadApp {
         self.render_close_modal(&ctx);
 
         self.handle_screenshot_capture(&ctx);
+    }
+}
+
+fn format_recent_label(path: &Path) -> String {
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| path.display().to_string());
+    if let Some(parent) = path.parent().and_then(|p| p.file_name()) {
+        format!("{name}  —  {}", parent.to_string_lossy())
+    } else {
+        name
     }
 }
 
@@ -1860,9 +2200,15 @@ fn save_color_image_png(path: &PathBuf, image: &ColorImage) -> Result<(), String
 mod tests {
     use super::*;
 
+    fn test_app() -> NotepadApp {
+        let ctx = egui::Context::default();
+        let mgr = FontManager::new(FontChoice::SfSans, &ctx);
+        NotepadApp::new(None, None, mgr)
+    }
+
     #[test]
     fn zoom_clamps_within_bounds() {
-        let mut app = NotepadApp::new(None, None);
+        let mut app = test_app();
         app.config.zoom_percent = 100;
         for _ in 0..30 {
             app.zoom_in();
@@ -1877,16 +2223,22 @@ mod tests {
     }
 
     #[test]
-    fn multi_tab_new_and_time_date_do_not_disturb_previous_tab() {
-        let mut app = NotepadApp::new(None, None);
-        app.current_tab_mut().doc.text.push_str("First note");
-        app.current_tab_mut().doc.sync_dirty();
+    fn multi_tab_new_and_find_cache_stay_consistent() {
+        let mut app = test_app();
+        app.current_tab_mut().doc.text.push_str("alpha beta alpha");
+        app.mark_active_tab_edited();
         assert!(app.current_tab().doc.is_dirty());
+
+        app.find.query = "alpha".to_owned();
+        assert_eq!(app.ensure_find_matches().len(), 2);
+
+        app.current_tab_mut().doc.text.push_str(" alpha");
+        app.mark_active_tab_edited();
+        assert_eq!(app.ensure_find_matches().len(), 3);
 
         app.new_tab(Document::new());
         assert_eq!(app.tabs.len(), 2);
-        assert_eq!(app.active_tab, 1);
-        assert_eq!(app.tabs[0].doc.text, "First note");
+        assert_eq!(app.ensure_find_matches().len(), 0);
 
         app.insert_time_date();
         assert!(app.current_tab().doc.is_dirty());

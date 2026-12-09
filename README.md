@@ -12,7 +12,7 @@
   <img src="https://img.shields.io/badge/Rust-1.95%2B-orange?style=flat-square&logo=rust" alt="Rust" />
   <img src="https://img.shields.io/badge/macOS-Apple%20Silicon-black?style=flat-square&logo=apple" alt="macOS" />
   <img src="https://img.shields.io/badge/UI-egui-06B6D4?style=flat-square" alt="egui" />
-  <img src="https://img.shields.io/badge/Download-3.1%20MB-2ea043?style=flat-square" alt="3.1 MB" />
+  <img src="https://img.shields.io/badge/DMG-4.0%20MB-2ea043?style=flat-square" alt="4.0 MB DMG" />
 </p>
 
 <p align="center">
@@ -21,11 +21,11 @@
 
 ## Highlights
 
-- **Launch & type:** Instant blank canvas — saving is always optional.
-- **Separate windows by default:** Open unlimited windows side-by-side (`⌘N` / `+ New`). Enable **Tabbed Mode** anytime in Settings (`⌘,`).
-- **5 themes:** Light, Dark, Warm Paper, Nord, and Solarized Dark with persistent preferences.
-- **Core tools:** Inline Find & Replace (`⌘F` / `⌥⌘F`), Go To Line (`⌘L`), Word Wrap (`⌥Z`), Zoom (`⌘+`/`⌘-`/`⌘0`), Always on Top (`⌥⌘P`), and `F5` Time/Date.
-- **Lightweight:** ~4.9 MB native Rust binary, ~0% idle CPU, crisp `SF Mono` typography.
+- **Launch & type:** Instant blank canvas (~150 ms startup) — saving is always optional.
+- **Separate windows by default:** Open unlimited windows side-by-side (`⌘N` / `+ New`). Enable **Tabbed Mode** or **Auto-Save** (off by default) anytime in Settings (`⌘,`).
+- **5 themes & 7 native macOS fonts:** Light, Dark, Warm Paper, Nord, Solarized Dark; `SF Mono`, `Menlo`, `Monaco`, `Courier New`, `Clean Sans`, `Helvetica Neue`, and `Georgia` (11–24 pt) loaded lazily on demand.
+- **Native workflows:** Finder **Open With** / double-click `.txt`, **Open Recent**, clickable Edit menu (`Undo/Redo/Cut/Copy/Paste/Select All`), inline Find & Replace (`⌘F`/`⌥⌘F`), Go To Line (`⌘L`), Word Wrap (`⌥Z`), Zoom, Always on Top (`⌥⌘P`), and `F5` Time/Date.
+- **Optimized Rust core:** $O(1)$ cached line/char stats, cached zero-allocation ASCII Find, debounced resize saves, and ~0% idle CPU.
 
 <table>
   <tr>
@@ -62,7 +62,7 @@
 
 ## Install & Update
 
-**Option 1 — DMG (easiest):** Download `Notepad_Mac-v1.3.0-macos-arm64.dmg` from [Releases](../../releases), open it, and drag `Notepad_Mac.app` to `Applications`.  
+**Option 1 — DMG (easiest):** Download `Notepad_Mac-v1.4.0-macos-arm64.dmg` from [Releases](../../releases), open it, and drag `Notepad_Mac.app` to `Applications`.  
 *(First launch on macOS: if blocked as unnotarized, run `xattr -cr /Applications/Notepad_Mac.app` or Right-click → Open.)*
 
 **Option 2 — Build from source:**
