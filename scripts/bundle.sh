@@ -7,13 +7,14 @@ CARGO_BIN="notepad_mac"
 VERSION="1.3.0"
 BUNDLE_DIR="$ROOT_DIR/dist/${APP_NAME}.app"
 ZIP_PATH="$ROOT_DIR/dist/${APP_NAME}-v${VERSION}-macos-arm64.zip"
+DMG_PATH="$ROOT_DIR/dist/${APP_NAME}-v${VERSION}-macos-arm64.dmg"
 
 export PATH="$HOME/.cargo/bin:$PATH"
 
 cd "$ROOT_DIR"
 cargo build --release
 
-rm -rf "$BUNDLE_DIR" "$ZIP_PATH" "$ROOT_DIR/dist/Notepad.app"
+rm -rf "$BUNDLE_DIR" "$ZIP_PATH" "$DMG_PATH" "$ROOT_DIR/dist/Notepad.app"
 mkdir -p "$BUNDLE_DIR/Contents/MacOS" "$BUNDLE_DIR/Contents/Resources"
 
 cp "$ROOT_DIR/target/release/$CARGO_BIN" "$BUNDLE_DIR/Contents/MacOS/$APP_NAME"
@@ -30,8 +31,20 @@ codesign --force --deep --sign - "$BUNDLE_DIR" >/dev/null 2>&1 || true
 # Create distributable zip archive preserving macOS metadata
 ditto -c -k --sequesterRsrc --keepParent "$BUNDLE_DIR" "$ZIP_PATH"
 
+# Create drag-to-Applications compressed macOS DMG installer
+DMG_STAGE="$(mktemp -d)"
+trap 'rm -rf "$DMG_STAGE"' EXIT
+cp -R "$BUNDLE_DIR" "$DMG_STAGE/"
+ln -s /Applications "$DMG_STAGE/Applications"
+hdiutil create \
+    -volname "$APP_NAME" \
+    -srcfolder "$DMG_STAGE" \
+    -ov \
+    -format UDZO \
+    "$DMG_PATH" >/dev/null
+
 echo "Built bundle: $BUNDLE_DIR"
-ls -lh "$BUNDLE_DIR/Contents/MacOS/$APP_NAME" "$ZIP_PATH"
+ls -lh "$BUNDLE_DIR/Contents/MacOS/$APP_NAME" "$DMG_PATH" "$ZIP_PATH"
 
 if [[ "${1:-}" == "--install" ]]; then
     pkill -x "notepad_mac" 2>/dev/null || true

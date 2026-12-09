@@ -60,14 +60,16 @@
 | Settings | `⌘,` | Zoom In / Out / Reset | `⌘+` / `⌘-` / `⌘0` |
 | Status Bar / Always on Top | `⌘/` / `⌥⌘P` | Time &amp; Date | `F5` |
 
-## Install
+## Install & Update
 
-Download `Notepad_Mac-v1.3.0-macos-arm64.zip` from [Releases](../../releases), unzip, and drag `Notepad_Mac.app` into `/Applications`.
+**Option 1 — DMG (easiest):** Download `Notepad_Mac-v1.3.0-macos-arm64.dmg` from [Releases](../../releases), open it, and drag `Notepad_Mac.app` to `Applications`.  
+*(First launch on macOS: if blocked as unnotarized, run `xattr -cr /Applications/Notepad_Mac.app` or Right-click → Open.)*
 
-Or build and install from source:
-
+**Option 2 — Build from source:**
 ```bash
 git clone https://github.com/evrenucar/Notepad_Mac.git
 cd Notepad_Mac
 ./scripts/bundle.sh --install
 ```
+
+**Updating later:** Download the new `.dmg` and drag into `Applications` (**Replace**), or run `git pull && ./scripts/bundle.sh --install`. Your settings (`~/Library/Application Support/Notepad_Mac/config.toml`) stay intact.
