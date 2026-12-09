@@ -1,16 +1,21 @@
 mod app;
+mod config;
 mod document;
 mod theme;
+mod vault;
 
 use std::path::PathBuf;
 use std::sync::Arc;
 
 use eframe::egui::{self, FontData, FontDefinitions, FontFamily, ViewportBuilder};
 
-use crate::app::NotepadApp;
+use crate::app::{NotepadApp, ScreenshotSpec};
+use crate::config::AppConfig;
+use crate::theme::Theme;
 
 fn main() -> eframe::Result<()> {
-    let initial_file = std::env::args().nth(1).map(PathBuf::from);
+    let (initial_file, screenshot_spec) = parse_args();
+    let cfg = AppConfig::load();
 
     let initial_title = initial_file
         .as_ref()
@@ -18,10 +23,16 @@ fn main() -> eframe::Result<()> {
         .map(|n| format!("{} — Notepad_Mac", n.to_string_lossy()))
         .unwrap_or_else(|| "Untitled — Notepad_Mac".to_owned());
 
+    let (w, h) = if screenshot_spec.is_some() {
+        (920.0, 600.0)
+    } else {
+        (cfg.window_width.max(420.0), cfg.window_height.max(280.0))
+    };
+
     let options = eframe::NativeOptions {
         viewport: ViewportBuilder::default()
             .with_title(initial_title)
-            .with_inner_size([840.0, 580.0])
+            .with_inner_size([w, h])
             .with_min_inner_size([420.0, 280.0]),
         ..Default::default()
     };
@@ -31,15 +42,52 @@ fn main() -> eframe::Result<()> {
         options,
         Box::new(move |cc| {
             configure_fonts(&cc.egui_ctx);
-            Ok(Box::new(NotepadApp::new(initial_file)))
+            Ok(Box::new(NotepadApp::new(initial_file, screenshot_spec)))
         }),
     )
+}
+
+fn parse_args() -> (Option<PathBuf>, Option<ScreenshotSpec>) {
+    let mut args = std::env::args().skip(1);
+    let mut initial_file: Option<PathBuf> = None;
+    let mut screenshot_path: Option<PathBuf> = None;
+    let mut theme: Option<Theme> = None;
+    let mut demo: Option<String> = None;
+
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "--screenshot" => {
+                screenshot_path = args.next().map(PathBuf::from);
+            }
+            "--theme" => {
+                if let Some(t) = args.next() {
+                    theme = Theme::from_name(&t);
+                }
+            }
+            "--demo" => {
+                demo = args.next();
+            }
+            _ if !arg.starts_with('-') && initial_file.is_none() => {
+                initial_file = Some(PathBuf::from(arg));
+            }
+            _ => {}
+        }
+    }
+
+    let spec = screenshot_path.map(|output_path| ScreenshotSpec {
+        output_path,
+        theme,
+        demo,
+    });
+
+    (initial_file, spec)
 }
 
 fn configure_fonts(ctx: &egui::Context) {
     let mut fonts = FontDefinitions::default();
 
-    // Load native macOS SF Mono for crisp Retina monospace editing, falling back cleanly if unavailable.
+    // Load native macOS SF Mono for crisp Retina monospace editing.
+    // Keep egui's clean regular-weight proportional font for UI chrome & symbols (⌘, ⇧, ⌥, •).
     if let Ok(bytes) = std::fs::read("/System/Library/Fonts/SFNSMono.ttf") {
         fonts.font_data.insert(
             "sf_mono".to_owned(),
@@ -50,19 +98,6 @@ fn configure_fonts(ctx: &egui::Context) {
             .entry(FontFamily::Monospace)
             .or_default()
             .insert(0, "sf_mono".to_owned());
-    }
-
-    // Load native macOS SF Compact for crisp UI labels and proportional mode.
-    if let Ok(bytes) = std::fs::read("/System/Library/Fonts/SFCompact.ttf") {
-        fonts.font_data.insert(
-            "sf_compact".to_owned(),
-            Arc::new(FontData::from_owned(bytes)),
-        );
-        fonts
-            .families
-            .entry(FontFamily::Proportional)
-            .or_default()
-            .insert(0, "sf_compact".to_owned());
     }
 
     ctx.set_fonts(fonts);
