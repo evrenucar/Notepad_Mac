@@ -39,7 +39,6 @@ pub struct AppConfig {
     pub show_status_bar: bool,
     pub font: FontChoice,
     pub zoom_percent: u16,
-    pub auto_archive_drafts: bool,
     pub always_on_top: bool,
     pub window_width: f32,
     pub window_height: f32,
@@ -54,7 +53,6 @@ impl Default for AppConfig {
             show_status_bar: true,
             font: FontChoice::SfMono,
             zoom_percent: 100,
-            auto_archive_drafts: false,
             always_on_top: false,
             window_width: 900.0,
             window_height: 620.0,
@@ -108,7 +106,6 @@ mod tests {
             show_status_bar: true,
             font: FontChoice::SfSans,
             zoom_percent: 120,
-            auto_archive_drafts: true,
             always_on_top: true,
             window_width: 1024.0,
             window_height: 700.0,
@@ -120,7 +117,6 @@ mod tests {
         assert!(!decoded.word_wrap);
         assert_eq!(decoded.font, FontChoice::SfSans);
         assert_eq!(decoded.zoom_percent, 120);
-        assert!(decoded.auto_archive_drafts);
         assert!(decoded.always_on_top);
     }
 }

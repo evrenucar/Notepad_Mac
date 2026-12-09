@@ -70,14 +70,6 @@ impl Document {
         }
     }
 
-    pub fn from_restored(text: String, line_ending: LineEnding) -> Self {
-        let mut doc = Self::new();
-        doc.text = text;
-        doc.line_ending = line_ending;
-        doc.sync_dirty();
-        doc
-    }
-
     pub fn open(path: PathBuf) -> io::Result<Self> {
         let bytes = fs::read(&path)?;
         let raw = String::from_utf8_lossy(&bytes);
@@ -167,10 +159,21 @@ impl Document {
     }
 
     pub fn window_title(&self) -> String {
-        if self.dirty {
-            format!("{} • — Notepad", self.display_name())
-        } else {
-            format!("{} — Notepad", self.display_name())
+        match &self.path {
+            Some(_) => {
+                if self.dirty {
+                    format!("{} • — Notepad_Mac", self.display_name())
+                } else {
+                    format!("{} — Notepad_Mac", self.display_name())
+                }
+            }
+            None => {
+                if self.dirty {
+                    "Notepad_Mac •".to_owned()
+                } else {
+                    "Notepad_Mac".to_owned()
+                }
+            }
         }
     }
 
@@ -310,7 +313,7 @@ mod tests {
         assert!(!doc.is_dirty());
         assert!(doc.is_blank_untitled());
         assert_eq!(doc.display_name(), "Untitled");
-        assert_eq!(doc.window_title(), "Untitled — Notepad");
+        assert_eq!(doc.window_title(), "Notepad_Mac");
         assert_eq!(doc.line_count(), 1);
         assert_eq!(doc.char_count(), 0);
     }
@@ -322,7 +325,7 @@ mod tests {
         doc.sync_dirty();
         assert!(doc.is_dirty());
         assert!(!doc.is_blank_untitled());
-        assert_eq!(doc.window_title(), "Untitled • — Notepad");
+        assert_eq!(doc.window_title(), "Notepad_Mac •");
 
         doc.text.clear();
         doc.sync_dirty();

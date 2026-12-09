@@ -16,7 +16,6 @@ use crate::document::{
     replace_all, replace_match,
 };
 use crate::theme::Theme;
-use crate::vault::{self, DraftEntry};
 
 const BASE_FONT_SIZE: f32 = 14.0;
 const MIN_ZOOM: u16 = 70;
@@ -87,11 +86,6 @@ pub struct NotepadApp {
     goto_input: String,
     goto_focus: bool,
 
-    vault_modal_open: bool,
-    vault_drafts: Vec<DraftEntry>,
-    vault_count: usize,
-    vault_error: Option<String>,
-
     settings_open: bool,
     pending_close: Option<PendingClose>,
     notice: Option<(String, Instant)>,
@@ -102,11 +96,7 @@ pub struct NotepadApp {
 }
 
 impl NotepadApp {
-    pub fn new(
-        initial_file: Option<PathBuf>,
-        restore_draft_id: Option<String>,
-        screenshot_spec: Option<ScreenshotSpec>,
-    ) -> Self {
+    pub fn new(initial_file: Option<PathBuf>, screenshot_spec: Option<ScreenshotSpec>) -> Self {
         let mut config = AppConfig::load();
         let mut notice = None;
         let mut tabs = Vec::new();
@@ -120,35 +110,18 @@ impl NotepadApp {
             config.tabs_enabled = false;
         }
 
-        let first_doc = if let Some(draft_id) = restore_draft_id {
-            match vault::load_draft(&draft_id) {
-                Ok(entry) => {
-                    let _ = vault::delete_draft(&draft_id);
+        let first_doc = match initial_file {
+            Some(path) => match Document::open(path.clone()) {
+                Ok(d) => d,
+                Err(err) => {
                     notice = Some((
-                        "Draft restored from encrypted vault".to_owned(),
+                        format!("Could not open {}: {err}", path.display()),
                         Instant::now(),
                     ));
-                    Document::from_restored(entry.text.clone(), entry.line_ending())
-                }
-                Err(err) => {
-                    notice = Some((format!("Could not restore draft: {err}"), Instant::now()));
                     Document::new()
                 }
-            }
-        } else {
-            match initial_file {
-                Some(path) => match Document::open(path.clone()) {
-                    Ok(d) => d,
-                    Err(err) => {
-                        notice = Some((
-                            format!("Could not open {}: {err}", path.display()),
-                            Instant::now(),
-                        ));
-                        Document::new()
-                    }
-                },
-                None => Document::new(),
-            }
+            },
+            None => Document::new(),
         };
 
         tabs.push(Tab::new(next_tab_id, first_doc));
@@ -169,10 +142,6 @@ impl NotepadApp {
             goto_open: false,
             goto_input: String::new(),
             goto_focus: false,
-            vault_modal_open: false,
-            vault_drafts: Vec::new(),
-            vault_count: vault::draft_count(),
-            vault_error: None,
             settings_open: false,
             pending_close: None,
             notice,
@@ -194,46 +163,39 @@ impl NotepadApp {
         self.tabs.clear();
 
         let mut notes = Document::new();
-        notes.path = Some(PathBuf::from("release_notes.txt"));
+        notes.path = Some(PathBuf::from("notes.txt"));
         notes.text = "\
-Notepad — Quick Notes\n\
-=====================\n\n\
+Notepad_Mac — Quick Notes\n\
+=========================\n\n\
 Just launch, type, and optionally save.\n\n\
 Highlights:\n\
-  • Full separate windows by default (Cmd+N) + optional Tabbed Mode in Settings\n\
-  • Instant Find & Replace (Cmd+F / Option+Cmd+F) + Go To Line (Cmd+L)\n\
-  • 5 refined themes with persistent preferences (Cmd+,)\n\
-  • Encrypted Draft Vault (ChaCha20-Poly1305 + macOS Keychain)\n\
-  • Toggle Word Wrap (Option+Z), Zoom (Cmd+/Cmd-), Always on Top\n\n\
-Todo before shipping:\n\
-  [x] Clean single-pane window by default\n\
-  [x] Optional Tabbed Mode toggle in Settings\n\
-  [x] Installed as /Applications/Notepad.app for Spotlight\n"
+  • Full separate windows by default (Cmd+N)\n\
+  • Optional Tabbed Mode in Settings (Cmd+,)\n\
+  • Inline Find & Replace (Cmd+F / Option+Cmd+F) + Go To Line (Cmd+L)\n\
+  • 5 themes with persistent preferences\n\
+  • Word Wrap (Option+Z), Zoom (Cmd+/Cmd-), Always on Top\n"
             .to_owned();
         notes.sync_dirty();
         let mut tab1 = Tab::new(self.next_tab_id, notes);
         tab1.cursor_line = 7;
-        tab1.cursor_col = 57;
+        tab1.cursor_col = 44;
         self.next_tab_id += 1;
         self.tabs.push(tab1);
-
         self.active_tab = 0;
-        self.vault_count = 2;
 
         match mode {
             "find" => {
                 self.config.tabs_enabled = true;
                 let mut scratch = Document::new();
-                scratch.text =
-                    "Scratchpad ideas:\n- Draft API payload\n- Meeting notes at 14:30\n".to_owned();
+                scratch.text = "Scratchpad ideas:\n- Meeting notes at 14:30\n".to_owned();
                 scratch.sync_dirty();
                 self.tabs.push(Tab::new(self.next_tab_id, scratch));
                 self.next_tab_id += 1;
 
-                let mut todo = Document::new();
-                todo.path = Some(PathBuf::from("snippets.txt"));
-                todo.text = "curl -s https://api.github.com/zen\n".to_owned();
-                self.tabs.push(Tab::new(self.next_tab_id, todo));
+                let mut snippets = Document::new();
+                snippets.path = Some(PathBuf::from("snippets.txt"));
+                snippets.text = "curl -s https://api.github.com/zen\n".to_owned();
+                self.tabs.push(Tab::new(self.next_tab_id, snippets));
                 self.next_tab_id += 1;
 
                 self.find.open = true;
@@ -241,27 +203,6 @@ Todo before shipping:\n\
                 self.find.query = "Cmd".to_owned();
                 self.find.replacement = "⌘".to_owned();
                 self.focus_first_match();
-            }
-            "vault" => {
-                self.vault_modal_open = true;
-                self.vault_drafts = vec![
-                    DraftEntry {
-                        id: "demo_1".to_owned(),
-                        title: "Untitled".to_owned(),
-                        saved_at_unix: 1_765_300_000,
-                        saved_at_label: "Dec 09, 2026 · 18:42".to_owned(),
-                        crlf: false,
-                        text: "Architecture scratchpad:\n- Keep binary under 6 MB with LTO\n- Store vault key in macOS Keychain".to_owned(),
-                    },
-                    DraftEntry {
-                        id: "demo_2".to_owned(),
-                        title: "meeting_prep.txt".to_owned(),
-                        saved_at_unix: 1_765_290_000,
-                        saved_at_label: "Dec 09, 2026 · 16:15".to_owned(),
-                        crlf: false,
-                        text: "Q4 sync agenda:\n1. Demo Notepad_Mac\n2. Review rollout milestones".to_owned(),
-                    },
-                ];
             }
             "settings" => {
                 self.settings_open = true;
@@ -322,7 +263,6 @@ Todo before shipping:\n\
     }
 
     fn open_in_tab(&mut self, path: PathBuf) {
-        // If already open in a tab, focus it directly.
         if let Some(existing) = self
             .tabs
             .iter()
@@ -376,23 +316,6 @@ Todo before shipping:\n\
         });
         if let Err(err) = result {
             self.set_notice(format!("New window failed: {err}"));
-        }
-    }
-
-    fn spawn_window_for_draft(&mut self, draft_id: &str) -> bool {
-        let result = std::env::current_exe().and_then(|exe| {
-            Command::new(exe)
-                .arg("--restore-draft")
-                .arg(draft_id)
-                .spawn()
-                .map(|_| ())
-        });
-        match result {
-            Ok(()) => true,
-            Err(err) => {
-                self.set_notice(format!("Restore window failed: {err}"));
-                false
-            }
         }
     }
 
@@ -450,49 +373,22 @@ Todo before shipping:\n\
             self.remove_tab(ctx, idx);
             return;
         }
-        if self.config.auto_archive_drafts {
-            if self.archive_tab_to_vault(idx) {
-                self.remove_tab(ctx, idx);
-            }
-        } else {
-            self.active_tab = idx;
-            self.pending_close = Some(PendingClose::Tab(idx));
-        }
+        self.active_tab = idx;
+        self.pending_close = Some(PendingClose::Tab(idx));
     }
 
     fn request_close_window(&mut self, ctx: &egui::Context) {
-        let dirty_indices: Vec<usize> = self
-            .tabs
-            .iter()
-            .enumerate()
-            .filter_map(|(i, t)| t.doc.is_dirty().then_some(i))
-            .collect();
-
-        if dirty_indices.is_empty() {
+        let has_dirty = self.tabs.iter().any(|t| t.doc.is_dirty());
+        if !has_dirty {
             self.allow_close = true;
             ctx.send_viewport_cmd(ViewportCommand::Close);
             return;
         }
-
-        if self.config.auto_archive_drafts {
-            let mut all_ok = true;
-            for idx in dirty_indices {
-                if !self.archive_tab_to_vault(idx) {
-                    all_ok = false;
-                }
-            }
-            if all_ok {
-                self.allow_close = true;
-                ctx.send_viewport_cmd(ViewportCommand::Close);
-            }
-        } else {
-            self.pending_close = Some(PendingClose::Window);
-        }
+        self.pending_close = Some(PendingClose::Window);
     }
 
     fn remove_tab(&mut self, ctx: &egui::Context, idx: usize) {
         if self.tabs.len() <= 1 {
-            // Closing the last tab closes the window cleanly (standard macOS / Win11 Notepad behavior).
             self.allow_close = true;
             ctx.send_viewport_cmd(ViewportCommand::Close);
             return;
@@ -502,37 +398,6 @@ Todo before shipping:\n\
             self.active_tab = self.tabs.len() - 1;
         }
         self.needs_editor_focus = true;
-    }
-
-    fn archive_tab_to_vault(&mut self, idx: usize) -> bool {
-        let tab = &self.tabs[idx];
-        let title = tab.doc.display_name();
-        match vault::archive_draft(&title, &tab.doc.text, tab.doc.line_ending) {
-            Ok(_) => {
-                self.vault_count = vault::draft_count();
-                self.set_notice("Archived to encrypted vault");
-                true
-            }
-            Err(err) => {
-                self.set_notice(format!("Vault error: {err}"));
-                false
-            }
-        }
-    }
-
-    fn open_vault_modal(&mut self) {
-        self.vault_error = None;
-        match vault::list_drafts() {
-            Ok(drafts) => {
-                self.vault_count = drafts.len();
-                self.vault_drafts = drafts;
-            }
-            Err(err) => {
-                self.vault_error = Some(err);
-                self.vault_drafts.clear();
-            }
-        }
-        self.vault_modal_open = true;
     }
 
     fn insert_time_date(&mut self) {
@@ -651,10 +516,9 @@ Todo before shipping:\n\
     }
 
     fn handle_shortcuts(&mut self, ctx: &egui::Context) {
-        if self.pending_close.is_some() || self.vault_modal_open || self.settings_open {
+        if self.pending_close.is_some() || self.settings_open {
             if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
                 self.pending_close = None;
-                self.vault_modal_open = false;
                 self.settings_open = false;
                 self.needs_editor_focus = true;
             }
@@ -681,7 +545,6 @@ Todo before shipping:\n\
         let mut find_next = false;
         let mut find_prev = false;
         let mut open_goto = false;
-        let mut open_vault = false;
         let mut open_settings = false;
         let mut zoom_in = false;
         let mut zoom_out = false;
@@ -730,8 +593,6 @@ Todo before shipping:\n\
                 find_next = true;
             } else if i.consume_key(Modifiers::COMMAND, Key::L) {
                 open_goto = true;
-            } else if i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::R) {
-                open_vault = true;
             } else if i.consume_key(Modifiers::COMMAND | Modifiers::ALT, Key::P) {
                 toggle_pin = true;
             } else if i.consume_key(Modifiers::COMMAND, Key::Plus)
@@ -806,8 +667,6 @@ Todo before shipping:\n\
             self.goto_open = true;
             self.goto_input = self.current_tab().cursor_line.to_string();
             self.goto_focus = true;
-        } else if open_vault {
-            self.open_vault_modal();
         } else if toggle_pin {
             self.config.always_on_top = !self.config.always_on_top;
             self.apply_window_level(ctx);
@@ -863,7 +722,6 @@ Todo before shipping:\n\
             self.open_in_tab(path);
         }
 
-        // Persist window dimensions when resized meaningfully.
         if let Some(rect) = ctx.input(|i| i.viewport().inner_rect) {
             let (w, h) = (rect.width().round(), rect.height().round());
             if w >= 420.0 && h >= 280.0 {
@@ -955,15 +813,6 @@ Todo before shipping:\n\
                                 self.save_tab_as(self.active_tab);
                             }
                             ui.separator();
-                            let restore_label = if self.vault_count > 0 {
-                                format!("Restore Drafts… ({})", self.vault_count)
-                            } else {
-                                "Restore Drafts…".to_owned()
-                            };
-                            if menu_item(ui, &restore_label, "⇧⌘R") {
-                                ui.close();
-                                self.open_vault_modal();
-                            }
                             if menu_item(ui, "Settings…", "⌘,") {
                                 ui.close();
                                 self.settings_open = true;
@@ -1061,8 +910,9 @@ Todo before shipping:\n\
 
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         let toggle_label = if p.is_dark { "Light" } else { "Dark" };
-                        let btn = Button::new(RichText::new(toggle_label).size(11.5).color(p.text_muted))
-                            .corner_radius(4.0);
+                        let btn =
+                            Button::new(RichText::new(toggle_label).size(11.5).color(p.text_muted))
+                                .corner_radius(4.0);
                         if ui
                             .add(btn)
                             .on_hover_text("Quick switch Light / Dark")
@@ -1071,13 +921,12 @@ Todo before shipping:\n\
                             self.set_theme(&ctx, self.config.theme.toggle_light_dark());
                         }
 
-                        let settings_btn = Button::new(
-                            RichText::new("Settings").size(11.5).color(p.text_muted),
-                        )
-                        .corner_radius(4.0);
+                        let settings_btn =
+                            Button::new(RichText::new("Settings").size(11.5).color(p.text_muted))
+                                .corner_radius(4.0);
                         if ui
                             .add(settings_btn)
-                            .on_hover_text("Preferences, Tabbed Mode & Vault settings (⌘,)")
+                            .on_hover_text("Preferences & Tabbed Mode (⌘,)")
                             .clicked()
                         {
                             self.settings_open = true;
@@ -1097,27 +946,10 @@ Todo before shipping:\n\
                             }
                         }
 
-                        if self.vault_count > 0 {
-                            let vault_btn = Button::new(
-                                RichText::new(format!("Vault ({})", self.vault_count))
-                                    .size(11.5)
-                                    .color(p.accent),
-                            )
-                            .corner_radius(4.0);
-                            if ui
-                                .add(vault_btn)
-                                .on_hover_text("Restore encrypted unsaved drafts (⇧⌘R)")
-                                .clicked()
-                            {
-                                self.open_vault_modal();
-                            }
-                        }
-
                         if self.config.always_on_top {
-                            let pin_btn = Button::new(
-                                RichText::new("Pinned").size(11.5).color(p.accent),
-                            )
-                            .corner_radius(4.0);
+                            let pin_btn =
+                                Button::new(RichText::new("Pinned").size(11.5).color(p.accent))
+                                    .corner_radius(4.0);
                             if ui
                                 .add(pin_btn)
                                 .on_hover_text("Click to unpin window (⌥⌘P)")
@@ -1225,10 +1057,9 @@ Todo before shipping:\n\
                     }
 
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        let win_btn = Button::new(
-                            RichText::new("+ Window").size(11.0).color(p.text_muted),
-                        )
-                        .corner_radius(4.0);
+                        let win_btn =
+                            Button::new(RichText::new("+ Window").size(11.0).color(p.text_muted))
+                                .corner_radius(4.0);
                         if ui
                             .add(win_btn)
                             .on_hover_text("Open another independent window (⇧⌘N)")
@@ -1283,7 +1114,6 @@ Todo before shipping:\n\
             ui.vertical(|ui| {
                 ui.spacing_mut().item_spacing.y = 5.0;
 
-                // Find row
                 ui.horizontal(|ui| {
                     let chevron = if self.find.show_replace { "▾" } else { "▸" };
                     if ui
@@ -1374,7 +1204,6 @@ Todo before shipping:\n\
                     });
                 });
 
-                // Replace row
                 if self.find.show_replace {
                     ui.horizontal(|ui| {
                         ui.add_space(26.0);
@@ -1392,7 +1221,10 @@ Todo before shipping:\n\
                         );
 
                         if ui
-                            .add_enabled(total > 0, Button::new("Replace").min_size(Vec2::new(66.0, 22.0)))
+                            .add_enabled(
+                                total > 0,
+                                Button::new("Replace").min_size(Vec2::new(66.0, 22.0)),
+                            )
                             .clicked()
                         {
                             trigger_replace = true;
@@ -1609,51 +1441,51 @@ Todo before shipping:\n\
             .frame(modal_frame(p))
             .backdrop_color(Color32::from_black_alpha(150))
             .show(ctx, |ui| {
-            ui.set_min_width(280.0);
-            ui.label(
-                RichText::new(format!("Go To Line (1 – {total_lines})"))
-                    .size(14.5)
-                    .strong()
-                    .color(p.text),
-            );
-            ui.add_space(8.0);
-            let resp = ui.add_sized(
-                Vec2::new(260.0, 26.0),
-                TextEdit::singleline(&mut self.goto_input).frame(
-                    Frame::NONE
-                        .fill(p.canvas_bg)
-                        .stroke(Stroke::new(1.0, p.border))
-                        .corner_radius(4.0)
-                        .inner_margin(Margin::symmetric(8, 4)),
-                ),
-            );
-            if self.goto_focus {
-                resp.request_focus();
-                self.goto_focus = false;
-            }
-            let enter = resp.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+                ui.set_min_width(280.0);
+                ui.label(
+                    RichText::new(format!("Go To Line (1 – {total_lines})"))
+                        .size(14.5)
+                        .strong()
+                        .color(p.text),
+                );
+                ui.add_space(8.0);
+                let resp = ui.add_sized(
+                    Vec2::new(260.0, 26.0),
+                    TextEdit::singleline(&mut self.goto_input).frame(
+                        Frame::NONE
+                            .fill(p.canvas_bg)
+                            .stroke(Stroke::new(1.0, p.border))
+                            .corner_radius(4.0)
+                            .inner_margin(Margin::symmetric(8, 4)),
+                    ),
+                );
+                if self.goto_focus {
+                    resp.request_focus();
+                    self.goto_focus = false;
+                }
+                let enter = resp.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
 
-            ui.add_space(12.0);
-            ui.horizontal(|ui| {
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    let go_btn = Button::new(RichText::new("Go").color(Color32::WHITE))
-                        .fill(p.accent)
-                        .min_size(Vec2::new(64.0, 26.0));
-                    if (ui.add(go_btn).clicked() || enter)
-                        && let Ok(line) = self.goto_input.trim().parse::<usize>()
-                    {
-                        jump_target = Some(line.clamp(1, total_lines));
-                        close_modal = true;
-                    }
-                    if ui
-                        .add(Button::new("Cancel").min_size(Vec2::new(68.0, 26.0)))
-                        .clicked()
-                    {
-                        close_modal = true;
-                    }
+                ui.add_space(12.0);
+                ui.horizontal(|ui| {
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        let go_btn = Button::new(RichText::new("Go").color(Color32::WHITE))
+                            .fill(p.accent)
+                            .min_size(Vec2::new(64.0, 26.0));
+                        if (ui.add(go_btn).clicked() || enter)
+                            && let Ok(line) = self.goto_input.trim().parse::<usize>()
+                        {
+                            jump_target = Some(line.clamp(1, total_lines));
+                            close_modal = true;
+                        }
+                        if ui
+                            .add(Button::new("Cancel").min_size(Vec2::new(68.0, 26.0)))
+                            .clicked()
+                        {
+                            close_modal = true;
+                        }
+                    });
                 });
             });
-        });
 
         if modal.should_close() {
             close_modal = true;
@@ -1663,202 +1495,6 @@ Todo before shipping:\n\
         }
         if close_modal {
             self.goto_open = false;
-            self.needs_editor_focus = true;
-        }
-    }
-
-    fn render_vault_modal(&mut self, ctx: &egui::Context) {
-        if !self.vault_modal_open {
-            return;
-        }
-
-        let p = self.config.theme.palette();
-        let mut restore_entry: Option<DraftEntry> = None;
-        let mut delete_id: Option<String> = None;
-        let mut do_purge = false;
-        let mut close_modal = false;
-
-        let modal = Modal::new(Id::unique("vault_restore_modal"))
-            .area(Modal::default_area(Id::unique("vault_restore_modal")).fade_in(false))
-            .frame(modal_frame(p))
-            .backdrop_color(Color32::from_black_alpha(160))
-            .show(ctx, |ui| {
-            ui.set_min_width(480.0);
-            ui.set_max_width(520.0);
-
-            ui.horizontal(|ui| {
-                ui.label(
-                    RichText::new("Encrypted Draft Vault")
-                        .size(15.5)
-                        .strong()
-                        .color(p.text),
-                );
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    ui.label(
-                        RichText::new("ChaCha20-Poly1305 · macOS Keychain")
-                            .size(11.0)
-                            .color(p.accent),
-                    );
-                });
-            });
-            ui.add_space(4.0);
-            ui.label(
-                RichText::new("Unsaved notes archived on close are encrypted at rest and can be restored anytime.")
-                    .size(12.0)
-                    .color(p.text_muted),
-            );
-            ui.add_space(10.0);
-
-            if let Some(err) = &self.vault_error {
-                ui.label(RichText::new(err).color(Color32::from_rgb(235, 95, 95)));
-            } else if self.vault_drafts.is_empty() {
-                Frame::NONE
-                    .fill(p.canvas_bg)
-                    .stroke(Stroke::new(1.0, p.border))
-                    .corner_radius(6.0)
-                    .inner_margin(Margin::symmetric(16, 20))
-                    .show(ui, |ui| {
-                        ui.centered_and_justified(|ui| {
-                            ui.label(
-                                RichText::new("No archived drafts yet.")
-                                    .size(12.5)
-                                    .color(p.text_muted),
-                            );
-                        });
-                    });
-            } else {
-                ScrollArea::vertical()
-                    .max_height(290.0)
-                    .show(ui, |ui| {
-                        ui.spacing_mut().item_spacing.y = 8.0;
-                        for entry in &self.vault_drafts {
-                            Frame::NONE
-                                .fill(p.canvas_bg)
-                                .stroke(Stroke::new(1.0, p.border))
-                                .corner_radius(6.0)
-                                .inner_margin(Margin::symmetric(12, 9))
-                                .show(ui, |ui| {
-                                    ui.horizontal(|ui| {
-                                        ui.label(
-                                            RichText::new(&entry.title)
-                                                .size(13.0)
-                                                .strong()
-                                                .color(p.text),
-                                        );
-                                        ui.label(
-                                            RichText::new(format!(
-                                                "· {} · {} chars",
-                                                entry.saved_at_label,
-                                                entry.text.chars().count()
-                                            ))
-                                            .size(11.0)
-                                            .color(p.text_muted),
-                                        );
-                                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                            if ui
-                                                .add(
-                                                    Button::new(
-                                                        RichText::new("Delete")
-                                                            .size(11.5)
-                                                            .color(p.text_muted),
-                                                    )
-                                                    .min_size(Vec2::new(54.0, 22.0)),
-                                                )
-                                                .clicked()
-                                            {
-                                                delete_id = Some(entry.id.clone());
-                                            }
-                                            if ui
-                                                .add(
-                                                    Button::new(
-                                                        RichText::new("Restore")
-                                                            .size(11.5)
-                                                            .color(Color32::WHITE),
-                                                    )
-                                                    .fill(p.accent)
-                                                    .min_size(Vec2::new(62.0, 22.0)),
-                                                )
-                                                .clicked()
-                                            {
-                                                restore_entry = Some(entry.clone());
-                                            }
-                                        });
-                                    });
-                                    ui.add_space(4.0);
-                                    ui.label(
-                                        RichText::new(entry.preview())
-                                            .size(11.5)
-                                            .color(p.text_muted),
-                                    );
-                                });
-                        }
-                    });
-            }
-
-            ui.add_space(12.0);
-            ui.horizontal(|ui| {
-                if !self.vault_drafts.is_empty()
-                    && ui
-                        .add(
-                            Button::new(RichText::new("Purge All").color(p.text_muted))
-                                .min_size(Vec2::new(80.0, 26.0)),
-                        )
-                        .clicked()
-                {
-                    do_purge = true;
-                }
-
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if ui
-                        .add(Button::new("Close").min_size(Vec2::new(72.0, 26.0)))
-                        .clicked()
-                    {
-                        close_modal = true;
-                    }
-                });
-            });
-        });
-
-        if modal.should_close() {
-            close_modal = true;
-        }
-
-        if let Some(entry) = restore_entry {
-            if self.current_tab().doc.is_blank_untitled() {
-                let doc = Document::from_restored(entry.text.clone(), entry.line_ending());
-                let id = self.current_tab().id;
-                self.tabs[self.active_tab] = Tab::new(id, doc);
-                let _ = vault::delete_draft(&entry.id);
-                self.vault_drafts.retain(|d| d.id != entry.id);
-                self.vault_count = vault::draft_count();
-                self.vault_modal_open = false;
-                self.needs_editor_focus = true;
-                self.set_notice("Draft restored from encrypted vault");
-            } else if self.config.tabs_enabled {
-                let doc = Document::from_restored(entry.text.clone(), entry.line_ending());
-                self.new_tab(doc);
-                let _ = vault::delete_draft(&entry.id);
-                self.vault_drafts.retain(|d| d.id != entry.id);
-                self.vault_count = vault::draft_count();
-                self.vault_modal_open = false;
-                self.set_notice("Draft restored into new tab");
-            } else if self.spawn_window_for_draft(&entry.id) {
-                self.vault_drafts.retain(|d| d.id != entry.id);
-                self.vault_count = self.vault_drafts.len();
-                self.vault_modal_open = false;
-                self.set_notice("Draft restored in new window");
-            }
-        } else if let Some(id) = delete_id {
-            let _ = vault::delete_draft(&id);
-            self.vault_drafts.retain(|d| d.id != id);
-            self.vault_count = vault::draft_count();
-        } else if do_purge {
-            let _ = vault::purge_all();
-            self.vault_drafts.clear();
-            self.vault_count = 0;
-            self.set_notice("Encrypted vault cleared");
-        } else if close_modal {
-            self.vault_modal_open = false;
             self.needs_editor_focus = true;
         }
     }
@@ -1883,8 +1519,8 @@ Todo before shipping:\n\
                 ui.visuals_mut().widgets.inactive.bg_stroke = Stroke::new(1.0, p.text_muted);
                 ui.visuals_mut().widgets.hovered.bg_stroke = Stroke::new(1.0, p.accent);
 
-                ui.set_min_width(420.0);
-                ui.set_max_width(460.0);
+                ui.set_min_width(400.0);
+                ui.set_max_width(440.0);
 
                 ui.label(
                     RichText::new("Settings")
@@ -1894,7 +1530,6 @@ Todo before shipping:\n\
                 );
                 ui.add_space(10.0);
 
-                // Section: Windows & Tabs
                 ui.label(
                     RichText::new("Windows & Tabs")
                         .size(12.0)
@@ -1919,34 +1554,6 @@ Todo before shipping:\n\
 
                 ui.add_space(12.0);
 
-                // Section: Unsaved Notes & Encrypted Vault
-                ui.label(
-                    RichText::new("Unsaved Notes & Vault")
-                        .size(12.0)
-                        .strong()
-                        .color(p.accent),
-                );
-                ui.add_space(4.0);
-                if ui
-                    .checkbox(
-                        &mut self.config.auto_archive_drafts,
-                        "Auto-archive unsaved notes to encrypted vault on close",
-                    )
-                    .changed()
-                {
-                    changed = true;
-                }
-                ui.label(
-                    RichText::new(
-                        "Encrypted with ChaCha20-Poly1305 (key in macOS Keychain). Restore anytime via ⇧⌘R.",
-                    )
-                    .size(11.5)
-                    .color(p.text_muted),
-                );
-
-                ui.add_space(12.0);
-
-                // Section: Editor & Appearance
                 ui.label(
                     RichText::new("Editor & Appearance")
                         .size(12.0)
@@ -2067,15 +1674,14 @@ Todo before shipping:\n\
 
         let headline = if dirty_indices.len() == 1 {
             format!(
-                "Unsaved changes in \"{}\"",
+                "Save changes to \"{}\"?",
                 self.tabs[dirty_indices[0]].doc.display_name()
             )
         } else {
-            format!("Unsaved changes in {} tabs", dirty_indices.len())
+            format!("Save changes to {} unsaved tabs?", dirty_indices.len())
         };
 
         let mut do_save = false;
-        let mut do_archive = false;
         let mut do_discard = false;
         let mut do_cancel = false;
 
@@ -2084,56 +1690,46 @@ Todo before shipping:\n\
             .frame(modal_frame(p))
             .backdrop_color(Color32::from_black_alpha(160))
             .show(ctx, |ui| {
-            ui.set_min_width(410.0);
-            ui.add_space(4.0);
-            ui.label(RichText::new(headline).size(15.0).strong().color(p.text));
-            ui.add_space(6.0);
-            ui.label(
-                RichText::new(
-                    "Save to a file, keep an encrypted draft in your vault, or discard.",
-                )
-                .size(12.5)
-                .color(p.text_muted),
-            );
-            ui.add_space(16.0);
+                ui.set_min_width(340.0);
+                ui.add_space(4.0);
+                ui.label(RichText::new(headline).size(15.0).strong().color(p.text));
+                ui.add_space(6.0);
+                ui.label(
+                    RichText::new("Your changes will be lost if you don't save them.")
+                        .size(12.5)
+                        .color(p.text_muted),
+                );
+                ui.add_space(16.0);
 
-            ui.horizontal(|ui| {
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if ui
-                        .add(
-                            Button::new(RichText::new("Save").color(Color32::WHITE))
-                                .fill(p.accent)
-                                .min_size(Vec2::new(72.0, 28.0)),
-                        )
-                        .clicked()
-                    {
-                        do_save = true;
-                    }
+                ui.horizontal(|ui| {
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if ui
+                            .add(
+                                Button::new(RichText::new("Save").color(Color32::WHITE))
+                                    .fill(p.accent)
+                                    .min_size(Vec2::new(72.0, 28.0)),
+                            )
+                            .clicked()
+                        {
+                            do_save = true;
+                        }
 
-                    if ui
-                        .add(Button::new("Keep Encrypted").min_size(Vec2::new(112.0, 28.0)))
-                        .on_hover_text("Encrypt with ChaCha20-Poly1305 & restore anytime via ⇧⌘R")
-                        .clicked()
-                    {
-                        do_archive = true;
-                    }
+                        if ui
+                            .add(Button::new("Don't Save").min_size(Vec2::new(86.0, 28.0)))
+                            .clicked()
+                        {
+                            do_discard = true;
+                        }
 
-                    if ui
-                        .add(Button::new("Don't Save").min_size(Vec2::new(84.0, 28.0)))
-                        .clicked()
-                    {
-                        do_discard = true;
-                    }
-
-                    if ui
-                        .add(Button::new("Cancel").min_size(Vec2::new(66.0, 28.0)))
-                        .clicked()
-                    {
-                        do_cancel = true;
-                    }
+                        if ui
+                            .add(Button::new("Cancel").min_size(Vec2::new(68.0, 28.0)))
+                            .clicked()
+                        {
+                            do_cancel = true;
+                        }
+                    });
                 });
             });
-        });
 
         if modal.should_close() {
             do_cancel = true;
@@ -2153,24 +1749,6 @@ Todo before shipping:\n\
                 }
             }
             if all_saved {
-                self.pending_close = None;
-                match pending {
-                    PendingClose::Tab(idx) => self.remove_tab(ctx, idx),
-                    PendingClose::Window => {
-                        self.allow_close = true;
-                        ctx.send_viewport_cmd(ViewportCommand::Close);
-                    }
-                }
-            }
-        } else if do_archive {
-            let mut all_archived = true;
-            for idx in dirty_indices {
-                if !self.archive_tab_to_vault(idx) {
-                    all_archived = false;
-                    break;
-                }
-            }
-            if all_archived {
                 self.pending_close = None;
                 match pending {
                     PendingClose::Tab(idx) => self.remove_tab(ctx, idx),
@@ -2216,7 +1794,6 @@ impl eframe::App for NotepadApp {
         self.render_editor(ui);
 
         self.render_goto_modal(&ctx);
-        self.render_vault_modal(&ctx);
         self.render_settings_modal(&ctx);
         self.render_close_modal(&ctx);
 
@@ -2285,7 +1862,7 @@ mod tests {
 
     #[test]
     fn zoom_clamps_within_bounds() {
-        let mut app = NotepadApp::new(None, None, None);
+        let mut app = NotepadApp::new(None, None);
         app.config.zoom_percent = 100;
         for _ in 0..30 {
             app.zoom_in();
@@ -2301,7 +1878,7 @@ mod tests {
 
     #[test]
     fn multi_tab_new_and_time_date_do_not_disturb_previous_tab() {
-        let mut app = NotepadApp::new(None, None, None);
+        let mut app = NotepadApp::new(None, None);
         app.current_tab_mut().doc.text.push_str("First note");
         app.current_tab_mut().doc.sync_dirty();
         assert!(app.current_tab().doc.is_dirty());

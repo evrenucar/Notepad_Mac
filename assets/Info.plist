@@ -3,19 +3,19 @@
 <plist version="1.0">
 <dict>
     <key>CFBundleName</key>
-    <string>Notepad</string>
+    <string>Notepad_Mac</string>
     <key>CFBundleDisplayName</key>
-    <string>Notepad</string>
+    <string>Notepad_Mac</string>
     <key>CFBundleIdentifier</key>
-    <string>com.evrenucar.notepad</string>
+    <string>com.evrenucar.notepad-mac</string>
     <key>CFBundleVersion</key>
-    <string>1.2.0</string>
+    <string>1.3.0</string>
     <key>CFBundleShortVersionString</key>
-    <string>1.2.0</string>
+    <string>1.3.0</string>
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleExecutable</key>
-    <string>Notepad</string>
+    <string>Notepad_Mac</string>
     <key>CFBundleIconFile</key>
     <string>AppIcon</string>
     <key>LSMinimumSystemVersion</key>
