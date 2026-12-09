@@ -1,0 +1,21 @@
+[package]
+name = "notepad_mac"
+version = "0.1.0"
+edition = "2024"
+description = "A lean, fast, Windows Notepad-inspired native macOS editor in Rust + egui"
+
+[dependencies]
+eframe = { version = "0.38", default-features = false, features = [
+    "glow",
+    "clipboard",
+    "default_fonts",
+    "system_fonts",
+    "accesskit",
+] }
+rfd = { version = "0.18", default-features = false }
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+strip = true
